@@ -79,12 +79,8 @@ tf_py_test(
     name = "custom_aggregator_op_test",
     size = "small",
     srcs = ["custom_aggregator_op_test.py"],
-    tags = [
-        "no_oss",  # TODO(b/220688154): Enable OSS tests.
-    ],
     deps = [
         ":custom_aggregator_op",
-        "//tensorflow:tensorflow_py",
         "//tensorflow/compiler/mlir/quantization/tensorflow/python:quantize_model_wrapper",
     ],
 )
