@@ -243,8 +243,7 @@ FixedUnigramSampler::FixedUnigramSampler(Env* env, int64_t range,
       num_shards_(num_shards),
       shard_(shard) {
   FillReservedIds(num_reserved_ids);
-  // TODO(vanhoucke): make this non-crashing.
-  TF_CHECK_OK(LoadFromFile(env, vocab_file, distortion));
+  OP_REQUIRES_OK(env, LoadFromFile(env, vocab_file, distortion));
   CHECK_EQ(range, weights_.size());
   dist_sampler_.reset(new random::DistributionSampler(weights_));
 }
