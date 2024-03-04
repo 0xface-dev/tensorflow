@@ -137,6 +137,19 @@ AffineExpr AffineExprSimplifier::RewriteMod(AffineBinaryOpExpr mod) {
     return lhs_simplified;
   }
 
+  // Rewrite `(c * a) % ab` to `(c % b) * a`.
+  //   (c * a) % ab
+  // = c * a - (c * a) // ab * ab
+  // = c * a - c // b * ab
+  // = (c - c // b * b) * a
+  // = (c % b) * a
+  if (auto mul = GetConstantRhs(lhs_simplified, AffineExprKind::Mul);
+      mul && (m % *mul == 0)) {
+    return (mlir::cast<AffineBinaryOpExpr>(lhs_simplified).getLHS() %
+            (m / *mul)) *
+           *mul;
+  }
+
   Range no_multiplier_range{0, 0};
   int64_t multiplier_gcd = -1;
 
@@ -600,9 +613,6 @@ void IndexingMap::AddConstraint(mlir::AffineExpr expr, Range range) {
     current_range = Intersect(current_range, range);
     return;
   }
-  // TODO(b/322131639): Add a proper Constraints simplifier that will apply
-  // simplification rules until it converges. For example, it should have a rule
-  // for `symbol_or_dim floorDiv divisor`.
   if (SimplifyConstraintRange(&expr, &range)) {
     AddConstraint(expr, range);
     return;
