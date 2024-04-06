@@ -30,6 +30,7 @@ limitations under the License.
 #include "tsl/concurrency/async_value.h"
 #include "tsl/concurrency/ref_count.h"
 #include "tsl/platform/logging.h"
+#include "tsl/platform/mem.h"
 
 namespace tsl {
 
@@ -95,31 +96,36 @@ class AsyncValueRef {
 
   template <typename Derived, internal::DerivedFrom<Derived, T>* = nullptr>
   bool Isa() const {
-    return value_ && value_->IsType<Derived>();
+    return value_ && (value_->IsType<Derived>() ||
+                      value_->IsType<DummyValueForErrorAsyncValue>());
   }
 
   template <typename Derived, internal::DerivedFrom<Derived, T>* = nullptr>
   AsyncValueRef<Derived> Cast() const {
-    DCHECK(value_) << "Async value must be not null";
-    DCHECK((std::is_same_v<Derived, T> || value_->IsType<Derived>()));
+    DCHECK(DynCast<Derived>()) << "Illegal async value cast";
     return AsyncValueRef<Derived>(value_);
   }
 
   template <typename Derived, internal::DerivedFrom<Derived, T>* = nullptr>
   AsyncValueRef<Derived> DynCast() const {
     DCHECK(value_) << "Async value must be not null";
-    if (std::is_same_v<Derived, T> || value_->IsType<Derived>()) {
+    // Cast is successful if:
+    //   (1) This is no-op cast even if concrete payload has different type.
+    //   (2) Type id of a concrete payload matches Derived type id.
+    //   (3) Payload is for a special case of ErrorAsyncValue.
+    if (std::is_same_v<Derived, T> ||                    // (1)
+        value_->IsType<Derived>() ||                     // (1)
+        value_->IsType<DummyValueForErrorAsyncValue>())  // (3)
+    {
       return AsyncValueRef<Derived>(value_);
+    } else {
+      return AsyncValueRef<Derived>(nullptr);
     }
-    return AsyncValueRef<Derived>(nullptr);
   }
 
   template <typename Derived, internal::DerivedFrom<Derived, T>* = nullptr>
   AsyncValueRef<Derived> DynCastOrNull() const {
-    if (std::is_same_v<Derived, T> || (value_ && value_->IsType<Derived>())) {
-      return AsyncValueRef<Derived>(value_);
-    }
-    return AsyncValueRef<Derived>(nullptr);
+    return value_ ? DynCast<Derived>(value_) : AsyncValueRef<Derived>(nullptr);
   }
 
   T* operator->() const { return &get(); }
@@ -235,31 +241,36 @@ class AsyncValuePtr {
 
   template <typename Derived, internal::DerivedFrom<Derived, T>* = nullptr>
   bool Isa() const {
-    return value_ && value_->IsType<Derived>();
+    return value_ && (value_->IsType<Derived>() ||
+                      value_->IsType<DummyValueForErrorAsyncValue>());
   }
 
   template <typename Derived, internal::DerivedFrom<Derived, T>* = nullptr>
   AsyncValuePtr<Derived> Cast() const {
-    DCHECK(value_) << "Async value must be not null";
-    DCHECK((std::is_same_v<Derived, T> || value_->IsType<Derived>()));
+    DCHECK(DynCast<Derived>()) << "Illegal async value cast";
     return AsyncValuePtr<Derived>(value_);
   }
 
   template <typename Derived, internal::DerivedFrom<Derived, T>* = nullptr>
   AsyncValuePtr<Derived> DynCast() const {
     DCHECK(value_) << "Async value must be not null";
-    if (std::is_same_v<Derived, T> || value_->IsType<Derived>()) {
+    // DynCast is successful if:
+    //   (1) This is no-op cast even if concrete payload has different type.
+    //   (2) Type id of a concrete payload matches Derived type id.
+    //   (3) Payload is for a special case of ErrorAsyncValue.
+    if (std::is_same_v<Derived, T> ||                    // (1)
+        value_->IsType<Derived>() ||                     // (1)
+        value_->IsType<DummyValueForErrorAsyncValue>())  // (3)
+    {
       return AsyncValuePtr<Derived>(value_);
+    } else {
+      return AsyncValuePtr<Derived>(nullptr);
     }
-    return AsyncValuePtr<Derived>(nullptr);
   }
 
   template <typename Derived, internal::DerivedFrom<Derived, T>* = nullptr>
   AsyncValuePtr<Derived> DynCastOrNull() const {
-    if (std::is_same_v<Derived, T> || (value_ && value_->IsType<Derived>())) {
-      return AsyncValuePtr<Derived>(value_);
-    }
-    return AsyncValuePtr<Derived>(nullptr);
+    return value_ ? DynCast<Derived>(value_) : AsyncValuePtr<Derived>(nullptr);
   }
 
   bool IsAvailable() const { return value_->IsAvailable(); }
@@ -466,8 +477,7 @@ T* PlacementConstruct(void* buf, Args&&... args) {
 
 template <typename T, typename... Args>
 T* AllocateAndConstruct(Args&&... args) {
-  // TODO(ezhulenev): `port::AlignedMalloc` has a different order of arguments!
-  void* buf = internal::AlignedAlloc(alignof(T), sizeof(T));
+  void* buf = port::AlignedMalloc(sizeof(T), alignof(T));
   return PlacementConstruct<T, Args...>(buf, std::forward<Args>(args)...);
 }
 
