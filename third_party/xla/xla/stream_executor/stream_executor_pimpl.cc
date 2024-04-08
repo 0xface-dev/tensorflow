@@ -139,13 +139,7 @@ int64_t StreamExecutor::GetDeviceLoad() const {
 dnn::DnnSupport* StreamExecutor::AsDnn() { return implementation_->AsDnn(); }
 
 blas::BlasSupport* StreamExecutor::AsBlas() {
-  absl::MutexLock lock(&mu_);
-  if (blas_ != nullptr) {
-    return blas_.get();
-  }
-
-  blas_.reset(implementation_->CreateBlas());
-  return blas_.get();
+  return implementation_->AsBlas();
 }
 
 fft::FftSupport* StreamExecutor::AsFft() { return implementation_->AsFft(); }
@@ -342,12 +336,6 @@ bool StreamExecutor::AllocateStream(Stream* stream) {
 }
 
 void StreamExecutor::DeallocateStream(Stream* stream) {
-  // TODO(b/301020144) Make this part of
-  // StreamExecutorInterface::DeallocateStream methods that care about DNNs.
-  dnn::DnnSupport* dnn = AsDnn();
-  if (dnn) {
-    dnn->NotifyStreamDestroyed(stream);
-  }
   implementation_->DeallocateStream(stream);
 }
 
