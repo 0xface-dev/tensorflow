@@ -102,6 +102,26 @@ class AsyncValueRef {
     //   (1) This is no-op cast even if concrete payload has different type.
     //   (2) Type id of a concrete payload matches Derived type id.
     //   (3) Payload is for a special case of ErrorAsyncValue.
+    //
+    // IMPORTANT: Because AsyncValue can be in unconstructed state we can't rely
+    // on `dynamic_cast` (and for similar reason on LLVM casts) and have to
+    // rely on type id stored in the async value itself. The downside of this
+    // approach that we might return false negatives.
+    //
+    // Example:
+    //
+    //   struct A {};
+    //   struct B : public A {};
+    //   struct C : public C {}
+    //
+    //   AsyncValueRef<A> ref = MakeUnconstructedAsyncValueRef<C>();
+    //
+    // In this example `ref.Isa<B>()` will return `false` although `C` can be
+    // safely casted to a pointer to its base type `B`, however type id does
+    // not have any details about type relationship. This can be fixed by adding
+    // extra bits of information to type table and by requiring participating
+    // types to register their relationship to base types in terms of their type
+    // ids, however there is no such need in practice (so far).
     return value_ && (std::is_same_v<Derived, T> ||                     // (1)
                       value_->IsType<Derived>() ||                      // (2)
                       value_->IsType<DummyValueForErrorAsyncValue>());  // (3)
@@ -152,13 +172,13 @@ class AsyncValueRef {
   }
 
   template <typename F, typename R = std::invoke_result_t<F, T&>>
-  AsyncValueRef<R> Map(F&& f) {
-    return Map<R>(std::forward<F>(f));
+  auto Map(F&& f) {
+    return AsPtr().template Map(std::forward<F>(f));
   }
 
   template <typename F, typename R = std::invoke_result_t<F, T&>>
-  AsyncValueRef<R> Map(AsyncValue::Executor& executor, F&& f) {
-    return Map<R>(executor, std::forward<F>(f));
+  auto Map(AsyncValue::Executor& executor, F&& f) {
+    return AsPtr().template Map(executor, std::forward<F>(f));
   }
 
   // Make the AsyncValueRef available.
@@ -263,6 +283,40 @@ class AsyncValuePtr {
   using StatusWaiter =
       std::enable_if_t<(std::is_invocable_v<Waiter, absl::Status> &&
                         !std::is_invocable_v<Waiter, absl::StatusOr<T*>>)>;
+
+  // Detect result types that are `absl::StatusOr<R>` container.
+  template <typename R>
+  struct IsStatusOr : std::false_type {};
+  template <typename R>
+  struct IsStatusOr<absl::StatusOr<R>> : std::true_type {};
+
+  // Type predicates for detecting absl::Status-like types.
+  template <class R>
+  static constexpr bool is_status_v = std::is_same_v<R, absl::Status>;
+  template <class R>
+  static constexpr bool is_status_or_v = IsStatusOr<R>::value;
+  template <class R>
+  static constexpr bool is_status_like_v = is_status_v<R> || is_status_or_v<R>;
+
+  // Because AsyncValue itself is a discriminated union of absl::Status and
+  // typed payload (error or value) the use of AsyncValueRef<status-like> is
+  // discouraged (work in progress to disable with static assert) and `Map`
+  // automatically folds returned status-like object into the returned async
+  // value error.
+
+  // Simple async value functor: Map<R>([](T& value) -> U {});
+  //   - R must be constructible from U
+  template <typename R, typename U>
+  using SimpleFunctor =
+      std::enable_if_t<!is_status_like_v<R> && std::is_constructible_v<R, U>>;
+
+  // StatusOr async value functor: Map<R>([](T& value) -> absl::StatusOr<U> {});
+  //   - R must be constructible from U
+  template <typename R, typename U>
+  using StatusOrFunctor =
+      std::enable_if_t<!is_status_like_v<R> && is_status_or_v<U> &&
+                       std::is_constructible_v<R, typename U::value_type> &&
+                       !std::is_constructible_v<R, U>>;
 
  public:
   AsyncValuePtr() : value_(nullptr) {}
@@ -440,19 +494,19 @@ class AsyncValuePtr {
   //
   // Sample usage:
   //
-  // async_value_ptr.Map<R>([](T& value) {
+  // async_value_ptr.Map<R>([](T& value) -> U {
   //   return U(value); // R must be constructible from U
   // })
   //
   template <typename R, typename F, typename U = std::invoke_result_t<F, T&>,
-            std::enable_if_t<std::is_constructible_v<R, U>>* = nullptr>
+            SimpleFunctor<R, U>* = nullptr>
   AsyncValueRef<R> Map(F&& f) {
     auto result = MakeUnconstructedAsyncValueRef<R>();
     AndThen([f = std::forward<F>(f), result, ptr = *this]() mutable {
       if (ABSL_PREDICT_FALSE(ptr.IsError())) {
         result.SetError(ptr.GetError());
       } else {
-        result.emplace(f(ptr.get()));
+        result.emplace(f(*ptr));
       }
     });
     return result;
@@ -460,7 +514,7 @@ class AsyncValuePtr {
 
   // An overload that executes `f` on a user-provided executor.
   template <typename R, typename F, typename U = std::invoke_result_t<F, T&>,
-            std::enable_if_t<std::is_constructible_v<R, U>>* = nullptr>
+            SimpleFunctor<R, U>* = nullptr>
   AsyncValueRef<R> Map(AsyncValue::Executor& executor, F&& f) {
     auto result = MakeUnconstructedAsyncValueRef<R>();
     // We don't know when the executor will run the callback, so we need to
@@ -470,7 +524,60 @@ class AsyncValuePtr {
               if (ABSL_PREDICT_FALSE(ref.IsError())) {
                 result.SetError(ref.GetError());
               } else {
-                result.emplace(f(ref.get()));
+                result.emplace(f(*ref));
+              }
+            });
+    return result;
+  }
+
+  // A `Map` specialization that accepts a functor returning an absl::StatusOr
+  // result that is automatically folded into the async value.
+  //
+  // Sample usage:
+  //
+  // async_value_ptr.Map<R>([](T& value) -> absl::StatusOr<U> {
+  //   return absl::StatusOr<U>(U{value}); // R must be constructible from U
+  // })
+  //
+  // If returned status container will have an error status, it will be
+  // automatically converted to async value error.
+  template <typename R, typename F, typename U = std::invoke_result_t<F, T&>,
+            StatusOrFunctor<R, U>* = nullptr>
+  AsyncValueRef<R> Map(F&& f) {
+    auto result = MakeUnconstructedAsyncValueRef<R>();
+    AndThen([f = std::forward<F>(f), result, ptr = *this]() mutable {
+      if (ABSL_PREDICT_FALSE(ptr.IsError())) {
+        result.SetError(ptr.GetError());
+      } else {
+        auto status_or = f(*ptr);
+        if (status_or.ok()) {
+          result.emplace(std::move(status_or.value()));
+        } else {
+          result.SetError(status_or.status());
+        }
+      }
+    });
+    return result;
+  }
+
+  // An overload that executes `f` on a user-provided executor.
+  template <typename R, typename F, typename U = std::invoke_result_t<F, T&>,
+            StatusOrFunctor<R, U>* = nullptr>
+  AsyncValueRef<R> Map(AsyncValue::Executor& executor, F&& f) {
+    auto result = MakeUnconstructedAsyncValueRef<R>();
+    // We don't know when the executor will run the callback, so we need to
+    // copy the AsyncValueRef to keep the underlying value alive.
+    AndThen(executor,
+            [f = std::forward<F>(f), result, ref = CopyRef()]() mutable {
+              if (ABSL_PREDICT_FALSE(ref.IsError())) {
+                result.SetError(ref.GetError());
+              } else {
+                auto status_or = f(*ref);
+                if (status_or.ok()) {
+                  result.emplace(std::move(status_or.value()));
+                } else {
+                  result.SetError(status_or.status());
+                }
               }
             });
     return result;
@@ -478,14 +585,25 @@ class AsyncValuePtr {
 
   // A `Map` overload that automatically infers the type of result from `f`.
   template <typename F, typename R = std::invoke_result_t<F, T&>>
-  AsyncValueRef<R> Map(F&& f) {
-    return Map<R>(std::forward<F>(f));
+  auto Map(F&& f) {
+    static_assert(!is_status_v<R>, "absl::Status result is not supported");
+    if constexpr (is_status_or_v<R>) {
+      return Map<typename R::value_type>(std::forward<F>(f));
+    } else {
+      return Map<R>(std::forward<F>(f));
+    }
   }
 
-  // An overload that executes `f` on a user-provided executor.
+  // A `Map` overload that automatically infers the type of result from `f` and
+  // executes `f` on user-provided executor.
   template <typename F, typename R = std::invoke_result_t<F, T&>>
-  AsyncValueRef<R> Map(AsyncValue::Executor& executor, F&& f) {
-    return Map<R>(executor, std::forward<F>(f));
+  auto Map(AsyncValue::Executor& executor, F&& f) {
+    static_assert(!is_status_v<R>, "absl::Status result is not supported");
+    if constexpr (is_status_or_v<R>) {
+      return Map<typename R::value_type>(executor, std::forward<F>(f));
+    } else {
+      return Map<R>(executor, std::forward<F>(f));
+    }
   }
 
  private:
@@ -497,9 +615,6 @@ RCReference<ErrorAsyncValue> MakeErrorAsyncValueRef(absl::Status status);
 
 ABSL_DEPRECATED("Use the error async value constructor that takes absl::Status")
 RCReference<ErrorAsyncValue> MakeErrorAsyncValueRef(std::string_view message);
-
-// Construct an empty IndirectAsyncValue, not forwarding to anything.
-RCReference<IndirectAsyncValue> MakeIndirectAsyncValue();
 
 //===----------------------------------------------------------------------===//
 // Functions for awaiting on the async values.
@@ -634,6 +749,15 @@ AsyncValueRef<T> MakeAvailableAsyncValueRef(Args&&... args) {
       internal::AllocateAndConstruct<internal::ConcreteAsyncValue<T>>(
           typename internal::ConcreteAsyncValue<T>::ConcretePayload{},
           std::forward<Args>(args)...)));
+}
+
+// Construct an empty IndirectAsyncValue, not forwarding to anything.
+RCReference<IndirectAsyncValue> MakeIndirectAsyncValue();
+
+// Construct an empty IndirectAsyncValue with a known type.
+template <typename T>
+RCReference<IndirectAsyncValue> MakeIndirectAsyncValue() {
+  return TakeRef(internal::AllocateAndConstruct<TypedIndirectAsyncValue<T>>());
 }
 
 //===----------------------------------------------------------------------===//
