@@ -246,6 +246,9 @@ template <class T>
 class PjRtFuture : public internal::PjRtFutureBase<T> {
   using Base = internal::PjRtFutureBase<T>;
 
+  static_assert(!std::is_same_v<T, absl::Status>,
+                "Use PjRtFuture<> specialization for stateless futures");
+
  public:
   // Wrapper for AsyncValueRef<T> that can be used by clients that don't
   // natively use TSL concurrency library.
@@ -391,6 +394,12 @@ class PjRtFuture<void> : public internal::PjRtFutureBase<std::nullopt_t> {
   }
 
   PjRtFuture() = default;
+
+  PjRtFuture(const PjRtFuture& other) = default;
+  PjRtFuture& operator=(const PjRtFuture& other) = default;
+
+  PjRtFuture(PjRtFuture&& other) = default;
+  PjRtFuture& operator=(PjRtFuture&& other) = default;
 
   // Constructor for an already-available PjRtFuture. OkStatus means that future
   // is already successfully completed. Error means that future is already
