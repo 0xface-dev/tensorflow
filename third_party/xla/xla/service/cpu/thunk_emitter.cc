@@ -31,9 +31,11 @@ limitations under the License.
 #include "xla/service/buffer_assignment.h"
 #include "xla/service/cpu/ir_emitter2.h"
 #include "xla/service/cpu/runtime/call_thunk.h"
+#include "xla/service/cpu/runtime/conditional_thunk.h"
 #include "xla/service/cpu/runtime/copy_thunk.h"
 #include "xla/service/cpu/runtime/infeed_thunk.h"
 #include "xla/service/cpu/runtime/kernel_thunk.h"
+#include "xla/service/cpu/runtime/outfeed_thunk.h"
 #include "xla/service/cpu/runtime/rng_state_thunk.h"
 #include "xla/service/cpu/runtime/thunk.h"
 #include "xla/service/cpu/runtime/while_thunk.h"
@@ -108,6 +110,8 @@ absl::StatusOr<ThunkSequence> ThunkEmitter::EmitHloInstruction(
 
     // Control flow thunks check predicates on the host and launch nested thunk
     // sequences for branches and loops.
+    case HloOpcode::kConditional:
+      return EmitConditionThunk(instruction);
     case HloOpcode::kWhile:
       return EmitWhileThunk(instruction);
 
@@ -189,6 +193,9 @@ absl::StatusOr<ThunkSequence> ThunkEmitter::EmitHloInstruction(
 
     case HloOpcode::kInfeed:
       return EmitInfeedThunk(instruction);
+
+    case HloOpcode::kOutfeed:
+      return EmitOutfeedThunk(instruction);
 
     case HloOpcode::kCall:
       return EmitCallThunk(instruction);
@@ -287,6 +294,43 @@ absl::StatusOr<ThunkSequence> ThunkEmitter::EmitInfeedThunk(
   }
 
   return ThunkSequence::Of<InfeedThunk>(ThunkInfo(instruction), infeed_buffers);
+}
+
+absl::StatusOr<ThunkSequence> ThunkEmitter::EmitOutfeedThunk(
+    const HloInstruction* instruction) {
+  auto* outfeed = Cast<HloOutfeedInstruction>(instruction);
+  const Shape& outfeed_shape = outfeed->outfeed_shape();
+
+  // Collect buffer allocation slices corresponding to data buffers fed into the
+  // outfeed instruction as first operand.
+  std::vector<OutfeedThunk::OutfeedBuffer> outfeed_buffers;
+  for (auto& outfeed_leaf : ShapeUtil::GetLeafShapes(outfeed_shape)) {
+    TF_ASSIGN_OR_RETURN(
+        BufferAllocation::Slice outfeed_slice,
+        GetAllocationSlice(outfeed->operand(0), outfeed_leaf.index));
+
+    outfeed_buffers.push_back(OutfeedThunk::OutfeedBuffer{
+        outfeed_slice,
+        outfeed_leaf.shape,
+    });
+  }
+
+  return ThunkSequence::Of<OutfeedThunk>(ThunkInfo(instruction),
+                                         outfeed_buffers);
+}
+
+absl::StatusOr<ThunkSequence> ThunkEmitter::EmitConditionThunk(
+    const HloInstruction* instruction) {
+  std::vector<ThunkSequence> branches;
+  TF_ASSIGN_OR_RETURN(auto branch_index_buffer,
+                      GetAllocationSlice(instruction->operand(0)));
+
+  for (HloComputation* branch : instruction->branch_computations()) {
+    TF_ASSIGN_OR_RETURN(branches.emplace_back(), EmitHloComputation(branch));
+  }
+
+  return ThunkSequence::Of<ConditionalThunk>(
+      ThunkInfo(instruction), branch_index_buffer, std::move(branches));
 }
 
 absl::StatusOr<ThunkSequence> ThunkEmitter::EmitWhileThunk(
