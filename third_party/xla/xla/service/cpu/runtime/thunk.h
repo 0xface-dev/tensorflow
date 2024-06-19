@@ -61,6 +61,7 @@ namespace xla::cpu {
 class Thunk {
  public:
   enum class Kind {
+    kAllGather,
     kAllReduce,
     kCall,
     kCopy,
@@ -71,6 +72,7 @@ class Thunk {
     kKernel,
     kOutfeed,
     kPartitionId,
+    kReduceScatter,
     kReplicaId,
     kRngGetAndUpdateState,
     kWhile,

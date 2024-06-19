@@ -38,6 +38,8 @@ namespace xla::cpu {
 
 std::string_view Thunk::KindToString(Kind kind) {
   switch (kind) {
+    case Kind::kAllGather:
+      return "all-gather";
     case Kind::kAllReduce:
       return "all-reduce";
     case Kind::kCall:
@@ -58,6 +60,8 @@ std::string_view Thunk::KindToString(Kind kind) {
       return "outfeed";
     case Kind::kPartitionId:
       return "partition-id";
+    case Kind::kReduceScatter:
+      return "reduce-scatter";
     case Kind::kReplicaId:
       return "replica-id";
     case Kind::kRngGetAndUpdateState:
