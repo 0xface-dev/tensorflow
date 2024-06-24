@@ -33,6 +33,7 @@ limitations under the License.
 #include "xla/service/gpu/backend_configs.pb.h"
 #include "xla/service/gpu/gpu_device_info_for_tests.h"
 #include "xla/service/gpu/model/gpu_hlo_cost_analysis.h"
+#include "xla/service/instruction_fusion.h"
 #include "xla/service/pattern_matcher.h"
 #include "xla/service/pattern_matcher_gmock.h"
 #include "xla/shape.h"
@@ -293,8 +294,24 @@ ENTRY main {
 
   auto module = ParseAndReturnVerifiedModule(hlo_string).value();
 
-  EXPECT_FALSE(
+  EXPECT_TRUE(
       SoftmaxRewriterTritonMatchAndRewrite(device_info_, module.get()).value());
+  EXPECT_TRUE(verifier().Run(module.get()).status().ok());
+  switch (data_type) {
+    case F32:
+    case BF16:
+      EXPECT_THAT(module->entry_computation()->root_instruction(),
+                  GmockMatch(m::Fusion(m::Parameter())
+                                 .WithPredicate(HasBlockLevelFusionConfig)));
+      break;
+    case F16:
+      EXPECT_THAT(
+          module->entry_computation()->root_instruction(),
+          GmockMatch(m::Bitcast(m::Divide(m::Bitcast(), m::Bitcast()))));
+      break;
+    default:
+      ABSL_UNREACHABLE();
+  }
 }
 
 TEST_P(SoftmaxRewriterTritonTest, CanNotFuseSoftmaxDiamondWithWrongLayout) {
