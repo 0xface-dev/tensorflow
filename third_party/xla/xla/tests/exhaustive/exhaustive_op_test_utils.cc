@@ -35,9 +35,14 @@ limitations under the License.
 #include "Eigen/Core"
 #include "xla/literal.h"
 #include "xla/types.h"
+#include "tsl/platform/test.h"
 
 namespace xla {
 namespace exhaustive_op_test {
+
+int eup_version = 0;
+
+int GetEupVersion() { return eup_version; }
 
 bool IsSubnormalReal(xla::complex64 value) { return IsSubnormal(value.real()); }
 
