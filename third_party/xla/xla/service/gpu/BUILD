@@ -3263,7 +3263,6 @@ cc_library(
         "//xla/service:topk_rewriter",
         "//xla/service:transpose_folding",
         "//xla/service:tuple_simplifier",
-        "//xla/service:unique_channel_id_enforcer",
         "//xla/service:while_loop_all_reduce_code_motion",
         "//xla/service:while_loop_constant_sinking",
         "//xla/service:while_loop_simplifier",
@@ -5571,8 +5570,6 @@ xla_cc_test(
         "//xla/tools/hlo_opt:gpu_specs/a100_sxm_80.txtpb",
         "//xla/tools/hlo_opt:gpu_specs/mi200.txtpb",
     ],
-    # TODO(b/354186833): Re-enable msan after fix.
-    tags = ["nomsan"],
     deps = if_cuda_is_configured([
         # keep sorted
         ":autotuner_util",
