@@ -161,8 +161,14 @@ tsl::AsyncValueRef<ThunkExecutor::ExecuteEvent> ThunkExecutor::Execute(
 
   // Create async execution state on heap and kick-off execution.
   auto state = std::make_unique<ExecuteState>(this, params.task_runner);
-  Execute(state.get(), params, FifoReadyQueue(source_),
-          /*lock=*/params.session.Join());
+
+  if (options_.use_sorted_ready_queue) {
+    Execute(state.get(), params, SortedReadyQueue(nodes_defs_, source_),
+            /*lock=*/params.session.Join());
+  } else {
+    Execute(state.get(), params, FifoReadyQueue(source_),
+            /*lock=*/params.session.Join());
+  }
 
   // If execution already completed (all kernels executed in the caller thread),
   // immediately return the result to avoid wasteful reference counting below.
@@ -309,8 +315,8 @@ void ThunkExecutor::Execute(ExecuteState* state,
       // the same execute session.
       execute_event.AndThen([&params, &node, state,
                              execute_event = execute_event.AsPtr(),
+                             ready_queue = ready_queue.CreateEmptyReadyQueue(),
                              lock = params.session.Join()]() mutable {
-        ReadyQueue ready_queue;
         state->executor->ProcessOutEdges(state, execute_event, node,
                                          ready_queue);
         // If ready queue is empty it might mean that we have completed an
@@ -506,8 +512,8 @@ std::string ThunkExecutor::ToString() const {
 }
 
 ABSL_ATTRIBUTE_ALWAYS_INLINE ThunkExecutor::FifoReadyQueue::FifoReadyQueue(
-    absl::Span<const NodeId> nodes)
-    : queue_(nodes.begin(), nodes.end()) {}
+    absl::Span<const NodeId> ready_nodes)
+    : queue_(ready_nodes.begin(), ready_nodes.end()) {}
 
 void ThunkExecutor::FifoReadyQueue::Push(NodeId id) { queue_.push_back(id); }
 
@@ -530,6 +536,51 @@ size_t ThunkExecutor::FifoReadyQueue::Size() const {
 
 bool ThunkExecutor::FifoReadyQueue::Empty() const {
   return head_ == queue_.size();
+}
+
+ThunkExecutor::FifoReadyQueue
+ThunkExecutor::FifoReadyQueue::CreateEmptyReadyQueue() const {
+  return FifoReadyQueue(absl::Span<const NodeId>());
+}
+
+ABSL_ATTRIBUTE_ALWAYS_INLINE ThunkExecutor::SortedReadyQueue::SortedReadyQueue(
+    absl::Span<const NodeDef> nodes_defs, absl::Span<const NodeId> ready_nodes)
+    : nodes_defs_(nodes_defs), queue_(ready_nodes.begin(), ready_nodes.end()) {}
+
+void ThunkExecutor::SortedReadyQueue::Push(NodeId id) {
+  auto compare_priority = [&](NodeId a, NodeId b) {
+    return nodes_defs_[a].priority < nodes_defs_[b].priority;
+  };
+  queue_.insert(absl::c_upper_bound(queue_, id, compare_priority), id);
+}
+
+ThunkExecutor::NodeId ThunkExecutor::SortedReadyQueue::Pop() {
+  DCHECK(!Empty()) << "Queue must not be empty";
+  NodeId id = queue_.back();
+  queue_.pop_back();
+  return id;
+}
+
+ThunkExecutor::SortedReadyQueue ThunkExecutor::SortedReadyQueue::PopHalf() {
+  DCHECK(!Empty()) << "Queue must not be empty";
+  // Queue is sorted by priority using `<` comparison operator, and the highest
+  // priority nodes are at the end of the queue. To be consistent with FIFO
+  // ready queue rounding `mid` index down, we round it up, to return the ready
+  // queue of the same size as FIFO queue.
+  auto mid = (queue_.size() + 1) / 2;
+  SortedReadyQueue popped(
+      nodes_defs_, absl::MakeConstSpan(queue_.begin(), queue_.begin() + mid));
+  queue_.erase(queue_.begin(), queue_.begin() + mid);
+  return popped;
+}
+
+size_t ThunkExecutor::SortedReadyQueue::Size() const { return queue_.size(); }
+
+bool ThunkExecutor::SortedReadyQueue::Empty() const { return queue_.empty(); }
+
+ThunkExecutor::SortedReadyQueue
+ThunkExecutor::SortedReadyQueue::CreateEmptyReadyQueue() const {
+  return SortedReadyQueue(nodes_defs_, absl::Span<const NodeId>());
 }
 
 }  // namespace xla::cpu
