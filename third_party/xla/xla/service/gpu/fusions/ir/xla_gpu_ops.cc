@@ -32,6 +32,7 @@ limitations under the License.
 #include "mlir/IR/Builders.h"  // IWYU pragma: keep
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/DialectImplementation.h"  // IWYU pragma: keep
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/MLIRContext.h"  // IWYU pragma: keep
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/OpImplementation.h"
@@ -227,6 +228,76 @@ IndexingMap ApplyIndexingOp::getIndexingMap() {
 }
 
 namespace {
+struct IndexingMapWithAdditions {
+  IndexingMap indexing_map;
+  SmallVector<Value> added_dim_args;
+  SmallVector<Value> added_sym_args;
+};
+
+IndexingMapWithAdditions getNewIndexingMapAfterFoldingSequence(
+    IndexingMap indexing_map,
+    SmallVector<std::pair<int, ApplyIndexingOp>, 2> apply_indexing_ops,
+    mlir::DenseMap<Value, AffineExpr> operand_exprs, MLIRContext* ctx) {
+  int num_dims = indexing_map.GetDimensionCount();
+  int num_syms = indexing_map.GetSymbolCount();
+
+  SmallVector<Value> added_dim_args;
+  SmallVector<Value> added_sym_args;
+  auto new_dim_vars = indexing_map.GetDimVars();
+  auto new_sym_vars = indexing_map.GetRangeVars();
+
+  mlir::DenseMap<AffineExpr, AffineExpr> replacements;
+  for (auto& [operand_id, producer] : apply_indexing_ops) {
+    auto producer_map = producer.getIndexingMap();
+    mlir::OpResult producer_result = producer->getOpResult(0);
+    int producer_result_id = producer_result.getResultNumber();
+    int num_producer_dims = producer.getAffineMap().getNumDims();
+    SmallVector<AffineExpr> producer_dim_replacements;
+    SmallVector<AffineExpr> producer_sym_replacements;
+    for (auto& producer_operand : producer->getOpOperands()) {
+      int producer_operand_number = producer_operand.getOperandNumber();
+      bool is_dim = producer_operand_number < num_producer_dims;
+      auto& replacement_expr = operand_exprs[producer_operand.get()];
+      if (!replacement_expr) {
+        if (is_dim) {
+          int dim_num = producer_operand_number;
+          replacement_expr =
+              getAffineDimExpr(num_dims + added_dim_args.size(), ctx);
+          added_dim_args.push_back(producer_operand.get());
+          new_dim_vars.push_back(producer_map.GetDimVars(dim_num));
+        } else {
+          int sym_num =
+              producer_operand_number - producer.getAffineMap().getNumDims();
+          replacement_expr =
+              getAffineSymbolExpr(num_syms + added_sym_args.size(), ctx);
+          added_sym_args.push_back(producer_operand.get());
+          new_sym_vars.push_back(producer_map.GetRangeVar(sym_num));
+        }
+      }
+      if (is_dim) {
+        producer_dim_replacements.push_back(replacement_expr);
+      } else {
+        producer_sym_replacements.push_back(replacement_expr);
+      }
+    }
+    replacements[operand_exprs[producer_result]] =
+        producer.getAffineMap()
+            .getResult(producer_result_id)
+            .replaceDimsAndSymbols(producer_dim_replacements,
+                                   producer_sym_replacements);
+  }
+
+  auto new_affine_map = indexing_map.GetAffineMap().replace(
+      replacements, num_dims + added_dim_args.size(),
+      num_syms + added_sym_args.size());
+  IndexingMap new_indexing_map(new_affine_map, new_dim_vars, new_sym_vars,
+                               /*rt_vars=*/{});
+
+  return {new_indexing_map, added_dim_args, added_sym_args};
+}
+}  // namespace
+
+namespace {
 
 // Simplifies the indexing map, removes unused variables.
 struct SimplifyIndexingMap : public mlir::OpRewritePattern<ApplyIndexingOp> {
@@ -334,78 +405,30 @@ struct FoldApplyIndexingSequence
               : getAffineSymbolExpr(operand_number - num_dims, ctx);
     }
 
+    auto replacement = getNewIndexingMapAfterFoldingSequence(
+        indexing_op.getIndexingMap(), apply_indexing_ops, operand_exprs, ctx);
+
     auto this_map = indexing_op.getIndexingMap();
-
-    SmallVector<Value> added_dim_args;
-    SmallVector<Value> added_sym_args;
-    auto new_dim_vars = this_map.GetDimVars();
-    auto new_sym_vars = this_map.GetRangeVars();
-
-    mlir::DenseMap<AffineExpr, AffineExpr> replacements;
-    for (auto& [operand_id, producer] : apply_indexing_ops) {
-      auto producer_map = producer.getIndexingMap();
-      mlir::OpResult producer_result = producer->getOpResult(0);
-      int producer_result_id = producer_result.getResultNumber();
-      int num_producer_dims = producer.getAffineMap().getNumDims();
-      SmallVector<AffineExpr> producer_dim_replacements;
-      SmallVector<AffineExpr> producer_sym_replacements;
-      for (auto& producer_operand : producer->getOpOperands()) {
-        int producer_operand_number = producer_operand.getOperandNumber();
-        bool is_dim = producer_operand_number < num_producer_dims;
-        auto& replacement_expr = operand_exprs[producer_operand.get()];
-        if (!replacement_expr) {
-          if (is_dim) {
-            int dim_num = producer_operand_number;
-            replacement_expr =
-                getAffineDimExpr(num_dims + added_dim_args.size(), ctx);
-            added_dim_args.push_back(producer_operand.get());
-            new_dim_vars.push_back(producer_map.GetDimVars(dim_num));
-          } else {
-            int sym_num =
-                producer_operand_number - producer.getAffineMap().getNumDims();
-            replacement_expr =
-                getAffineSymbolExpr(num_syms + added_sym_args.size(), ctx);
-            added_sym_args.push_back(producer_operand.get());
-            new_sym_vars.push_back(producer_map.GetRangeVar(sym_num));
-          }
-        }
-        if (is_dim) {
-          producer_dim_replacements.push_back(replacement_expr);
-        } else {
-          producer_sym_replacements.push_back(replacement_expr);
-        }
-      }
-      replacements[operand_exprs[producer_result]] =
-          producer.getAffineMap()
-              .getResult(producer_result_id)
-              .replaceDimsAndSymbols(producer_dim_replacements,
-                                     producer_sym_replacements);
-    }
-
-    int new_num_operands = indexing_op->getNumOperands() +
-                           added_dim_args.size() + added_sym_args.size();
-    auto new_affine_map = indexing_op.getAffineMap().replace(
-        replacements, num_dims + added_dim_args.size(),
-        num_syms + added_sym_args.size());
-    IndexingMap new_indexing_map(new_affine_map, new_dim_vars, new_sym_vars,
-                                 /*rt_vars=*/{});
     if (!all_apply_indexing_operands_have_one_use &&
-        !new_indexing_map.Simplify()) {
+        !replacement.indexing_map.Simplify()) {
       return rewriter.notifyMatchFailure(
           indexing_op, "Folded indexing map was not simplified");
     }
 
+    int new_num_operands = indexing_op->getNumOperands() +
+                           replacement.added_dim_args.size() +
+                           replacement.added_sym_args.size();
     SmallVector<Value> new_operands;
     new_operands.reserve(new_num_operands);
 
     auto begin = indexing_op.getOperands().begin();
     new_operands.append(begin, begin + num_dims);
-    new_operands.append(added_dim_args);
+    new_operands.append(replacement.added_dim_args);
     new_operands.append(begin + num_dims, begin + num_dims + num_syms);
-    new_operands.append(added_sym_args);
+    new_operands.append(replacement.added_sym_args);
 
     rewriter.replaceOpWithNewOp<ApplyIndexingOp>(indexing_op, new_operands,
-                                                 new_indexing_map);
+                                                 replacement.indexing_map);
     return success();
   }
 };
@@ -838,6 +861,117 @@ LogicalResult LoopOp::verify() {
 
 IndexingMap LoopOp::getIndexingMap() {
   return getIndexingMapAttr().getIndexingMap();
+}
+
+namespace {
+struct SimplifyLoopOfApplyIndexing : public mlir::OpRewritePattern<LoopOp> {
+  using OpRewritePattern<LoopOp>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(LoopOp loop_op,
+                                PatternRewriter& rewriter) const override {
+    auto loop_indexing_map = loop_op.getIndexingMap();
+    MLIRContext* ctx = loop_op.getContext();
+    int num_dims = loop_indexing_map.GetDimVarsCount();
+
+    SmallVector<std::pair<int, ApplyIndexingOp>, 2> apply_indexing_ops;
+    bool all_apply_indexing_operands_have_one_use = true;
+
+    for (auto& operand : loop_op->getOpOperands()) {
+      // Is not a dim.
+      if (operand.getOperandNumber() >= num_dims) {
+        break;
+      }
+      if (auto producer = operand.get().getDefiningOp<ApplyIndexingOp>()) {
+        // Producer should be canonicalized via MoveSymbolsToDims pattern.
+        if (producer.getIndexingMap().GetSymbolCount() > 0) {
+          continue;
+        }
+        apply_indexing_ops.push_back({operand.getOperandNumber(), producer});
+        all_apply_indexing_operands_have_one_use &= producer->hasOneUse();
+      }
+    }
+    if (apply_indexing_ops.empty()) {
+      return rewriter.notifyMatchFailure(
+          loop_op,
+          "No loop(apply_indexing) patterns found. Note that producer "
+          "apply_indexing should have already been simplified via "
+          "MoveSymbolsToDims pattern.");
+    }
+
+    mlir::DenseMap<Value, AffineExpr> operand_exprs;
+    for (auto& operand : loop_op->getOpOperands()) {
+      int operand_number = operand.getOperandNumber();
+      // Is not a dim.
+      if (operand_number >= num_dims) {
+        break;
+      }
+      operand_exprs[operand.get()] = getAffineDimExpr(operand_number, ctx);
+    }
+
+    auto replacement = getNewIndexingMapAfterFoldingSequence(
+        loop_indexing_map, apply_indexing_ops, operand_exprs, ctx);
+
+    if (!all_apply_indexing_operands_have_one_use &&
+        !replacement.indexing_map.Simplify()) {
+      return rewriter.notifyMatchFailure(
+          loop_op, "Folded indexing map of the loop op was not simplified");
+    }
+
+    int new_num_dims = num_dims + replacement.added_dim_args.size();
+    SmallVector<Value> new_operands;
+    new_operands.reserve(new_num_dims);
+
+    auto begin = loop_op.getOperands().begin();
+    new_operands.append(begin, begin + num_dims);
+    new_operands.append(replacement.added_dim_args);
+
+    // Remove unused dims.
+    auto unused_symbols_bit_vector =
+        replacement.indexing_map.RemoveUnusedVars();
+    SmallVector<Value, 4> final_operands;
+    final_operands.reserve(new_operands.size());
+    if (!unused_symbols_bit_vector.empty()) {
+      for (int i = 0; i < unused_symbols_bit_vector.size(); ++i) {
+        if (!unused_symbols_bit_vector[i] && i < new_num_dims) {
+          final_operands.push_back(new_operands[i]);
+        }
+      }
+    }
+
+    auto newLoopOp =
+        rewriter.create<LoopOp>(loop_op.getLoc(), replacement.indexing_map,
+                                final_operands, loop_op.getInits());
+    Region& originalRegion = loop_op->getRegion(0);
+    Region& newRegion = newLoopOp->getRegion(0);
+    mlir::IRMapping mapping;
+    originalRegion.cloneInto(&newRegion, newRegion.begin(), mapping);
+    rewriter.replaceOp(loop_op, newLoopOp.getResults());
+
+    // TODO: Try to make it work with mergeBlocks using the snippet below.
+
+    // // Create the new LoopOp with the simplified indexing map
+    // auto newLoopOp = rewriter.create<LoopOp>(
+    //     loop_op.getLoc(), new_indexing_map, final_operands,
+    //     loop_op.getInits());
+
+    // // Get the single block of both the original and new LoopOps
+    // Block* originalBlock = &loop_op.getRegion().front();
+    // Block* newBlock = &newLoopOp.getRegion().front();
+
+    // // Merge the original block into the new block
+    // rewriter.mergeBlocks(originalBlock, newBlock);
+
+    // // Now replace the original loop with the new one
+    // rewriter.replaceOp(loop_op, newLoopOp.getResults());
+
+    return success();
+  }
+};
+}  // namespace
+
+void LoopOp::getCanonicalizationPatterns(mlir::RewritePatternSet& results,
+                                         MLIRContext* context) {
+  results.add<SimplifyLoopOfApplyIndexing>(context);
 }
 
 //===----------------------------------------------------------------------===//
