@@ -73,7 +73,7 @@ Pod::Spec.new do |s|
     ]
     coreml.ios.deployment_target = '12.0'
     coreml.dependency 'TensorFlowLiteC/CoreML', "#{s.version}"
-    coreml.dependency 'TensorFlowLiteObjC/Core', "#{s.version}"
+    coreml.dependency '#{s.name}/Core', "#{s.version}"
     coreml.dependency "#{s.name}/Privacy", "#{s.version}"
 
     coreml.test_spec 'Tests' do |ts|
@@ -89,7 +89,7 @@ Pod::Spec.new do |s|
       objc_dir + '{apis,sources}/TFLMetalDelegate.{h,m}',
     ]
     metal.dependency 'TensorFlowLiteC/Metal', "#{s.version}"
-    metal.dependency 'TensorFlowLiteObjC/Core', "#{s.version}"
+    metal.dependency '#{s.name}/Core', "#{s.version}"
     metal.dependency "#{s.name}/Privacy", "#{s.version}"
 
     metal.test_spec 'Tests' do |ts|
