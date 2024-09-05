@@ -348,6 +348,42 @@ func.func @min_with_f64_max_val(%arg0 : tensor<f64>) -> (tensor<f64>, tensor<f64
   // CHECK: return %[[ARG0]], %[[ARG0]]
 }
 
+// CHECK-LABEL: @max_dense_splat_int
+func.func @max_dense_splat_int() -> tensor<4xi32> {
+  %0 = arith.constant dense<[-10, -1, 42, 100]> : tensor<4xi32>
+  %1 = arith.constant dense<5> : tensor<4xi32>
+
+  %2 = "tfl.maximum"(%0, %1) {fused_activation_function = "NONE"} : (tensor<4xi32>, tensor<4xi32>) -> tensor<4xi32>
+
+  func.return %2 : tensor<4xi32>
+}
+
+// CHECK:  arith.constant dense<[5, 5, 42, 100]> : tensor<4xi32>
+
+// CHECK-LABEL: @max_dense_splat_float
+func.func @max_dense_splat_float() -> tensor<4xf32> {
+  %0 = arith.constant dense<[-10.0, -1.0, 42.0, 100.0]> : tensor<4xf32>
+  %1 = arith.constant dense<5.0> : tensor<4xf32>
+
+  %2 = "tfl.maximum"(%0, %1) {fused_activation_function = "NONE"} : (tensor<4xf32>, tensor<4xf32>) -> tensor<4xf32>
+
+  func.return %2 : tensor<4xf32>
+}
+
+// CHECK: arith.constant dense<[5.000000e+00, 5.000000e+00, 4.200000e+01, 1.000000e+02]> : tensor<4xf32>
+
+// CHECK-LABEL: @max_dense_float
+func.func @max_dense_float() -> tensor<2xf32> {
+  %0 = arith.constant dense<[-10.0, 10.0]> : tensor<2xf32>
+  %1 = arith.constant dense<[5.0, 5.0]> : tensor<2xf32>
+
+  %2 = "tfl.maximum"(%0, %1) {fused_activation_function = "NONE"} : (tensor<2xf32>, tensor<2xf32>) -> tensor<2xf32>
+
+  func.return %2 : tensor<2xf32>
+}
+
+// CHECK: arith.constant dense<[5.000000e+00, 1.000000e+01]> : tensor<2xf32>
+
 // CHECK-LABEL: @mul_int
 func.func @mul_int() -> (tensor<i32>, tensor<4xi32>, tensor<4xi32>, tensor<4xi32>) {
   %0 = arith.constant dense<8> : tensor<i32>
@@ -1008,6 +1044,15 @@ func.func @cast_f32_to_i32() -> tensor<8xi32> {
 }
 
 // CHECK: %cst = arith.constant dense<[-1, 0, 1, 0, 0, 2147483647, -2147483648, 0]> : tensor<8xi32>
+
+// CHECK-LABEL: @cast_f32_to_i64
+func.func @cast_f32_to_i64() -> tensor<4xi64> {
+  %cst = arith.constant dense<[-1.0, 0.0, 1.5, 0.99]> : tensor<4xf32>
+  %0 = "tfl.cast"(%cst) : (tensor<4xf32>) -> tensor<4xi64>
+  func.return %0 : tensor<4xi64>
+}
+
+// CHECK: %cst = arith.constant dense<[-1, 0, 1, 0]> : tensor<4xi64>
 
 // CHECK-LABEL: @cast_i32_to_f32
 func.func @cast_i32_to_f32() -> tensor<5xf32> {
