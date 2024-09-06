@@ -1249,9 +1249,13 @@ void GpuDriver::DestroyStream(Context* context, GpuStreamHandle stream) {
   if (stream == nullptr) {
     return;
   }
+  hipError_t res = wrap::hipStreamQuery(stream);
+  if (res != hipSuccess) {
+    LOG(ERROR) << "stream not idle on destroy: " << ToString(res);
+  }
 
   ScopedActivateContext activated(context);
-  hipError_t res = wrap::hipStreamDestroy(stream);
+  res = wrap::hipStreamDestroy(stream);
   if (res != hipSuccess) {
     LOG(ERROR) << "failed to destroy ROCM stream for device "
                << context->device_ordinal() << ": " << ToString(res);
@@ -1406,9 +1410,9 @@ absl::Status GpuDriver::RecordEvent(Context* context, GpuEventHandle event,
   }
 }
 
-bool GpuDriver::GetEventElapsedTime(Context* context,
-                                    float* elapsed_milliseconds,
-                                    GpuEventHandle start, GpuEventHandle stop) {
+absl::StatusOr<float> GpuDriver::GetEventElapsedTime(Context* context,
+                                                     GpuEventHandle start,
+                                                     GpuEventHandle stop) {
   ScopedActivateContext activated{context};
   // The stop event must have completed in order for hipEventElapsedTime to
   // work.
@@ -1417,14 +1421,12 @@ bool GpuDriver::GetEventElapsedTime(Context* context,
     LOG(ERROR) << "failed to synchronize the stop event: " << ToString(res);
     return false;
   }
-  res = wrap::hipEventElapsedTime(elapsed_milliseconds, start, stop);
-  if (res != hipSuccess) {
-    LOG(ERROR) << "failed to get elapsed time between events: "
-               << ToString(res);
-    return false;
-  }
+  float elapsed_milliseconds;
+  RETURN_IF_ROCM_ERROR(
+      wrap::hipEventElapsedTime(&elapsed_milliseconds, start, stop),
+      "failed to get elapsed time between events");
 
-  return true;
+  return elapsed_milliseconds;
 }
 
 absl::Status GpuDriver::WaitStreamOnEvent(Context* context,
@@ -1452,20 +1454,6 @@ absl::Status GpuDriver::SynchronizeStream(Context* context,
   VLOG(2) << "successfully synchronized stream " << stream << " on device "
           << context->device_ordinal();
   return absl::OkStatus();
-}
-
-bool GpuDriver::IsStreamIdle(Context* context, GpuStreamHandle stream) {
-  ScopedActivateContext activated{context};
-  CHECK(stream != nullptr);
-  hipError_t res = wrap::hipStreamQuery(stream);
-  if (res == hipSuccess) {
-    return true;
-  }
-
-  if (res != hipErrorNotReady) {
-    LOG(ERROR) << "stream in bad state on status query: " << ToString(res);
-  }
-  return false;
 }
 
 absl::Status GpuDriver::SynchronousMemcpyD2H(Context* context, void* host_dst,
