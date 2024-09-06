@@ -619,8 +619,9 @@ class GpuDriver {
   // Causes stream to wait for event to trigger before proceeding via
   // cuStreamWaitEvent.
   // http://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__STREAM.html#axzz334nAXAhM
-  static bool WaitStreamOnEvent(Context* context, GpuStreamHandle stream,
-                                GpuEventHandle event);
+  static absl::Status WaitStreamOnEvent(Context* context,
+                                        GpuStreamHandle stream,
+                                        GpuEventHandle event);
 
   // Blocks the calling thread until the operations enqueued onto stream have
   // been completed, via cuStreamSynchronize.
@@ -637,7 +638,7 @@ class GpuDriver {
   // have been completed, via cuCtxSynchronize.
   //
   // http://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__CTX.html#group__CUDA__CTX_1g7a54725f28d34b8c6299f0c6ca579616
-  static bool SynchronizeContext(Context* context);
+  static absl::Status SynchronizeContext(Context* context);
 
   // Returns true if all stream tasks have completed at time of the call. Note
   // the potential for races around this call (if another thread adds work to

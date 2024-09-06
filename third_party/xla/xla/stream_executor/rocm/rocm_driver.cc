@@ -1427,28 +1427,20 @@ bool GpuDriver::GetEventElapsedTime(Context* context,
   return true;
 }
 
-bool GpuDriver::WaitStreamOnEvent(Context* context, GpuStreamHandle stream,
-                                  GpuEventHandle event) {
+absl::Status GpuDriver::WaitStreamOnEvent(Context* context,
+                                          GpuStreamHandle stream,
+                                          GpuEventHandle event) {
   ScopedActivateContext activation{context};
-  hipError_t res = wrap::hipStreamWaitEvent(stream, event, 0 /* = flags */);
-  if (res != hipSuccess) {
-    LOG(ERROR) << "could not wait stream on event: " << ToString(res);
-    return false;
-  }
-
-  return true;
+  RETURN_IF_ROCM_ERROR(wrap::hipStreamWaitEvent(stream, event, 0 /* = flags */),
+                       "could not wait stream on event");
+  return absl::OkStatus();
 }
 
-bool GpuDriver::SynchronizeContext(Context* context) {
+absl::Status GpuDriver::SynchronizeContext(Context* context) {
   ScopedActivateContext activation{context};
-  hipError_t res = wrap::hipDeviceSynchronize();
-  if (res != hipSuccess) {
-    LOG(ERROR) << "could not synchronize on ROCM device: " << ToString(res)
-               << " :: " << tsl::CurrentStackTrace();
-    return false;
-  }
-
-  return true;
+  RETURN_IF_ROCM_ERROR(wrap::hipDeviceSynchronize(),
+                       "could not synchronize on ROCM device");
+  return absl::OkStatus();
 }
 
 absl::Status GpuDriver::SynchronizeStream(Context* context,
