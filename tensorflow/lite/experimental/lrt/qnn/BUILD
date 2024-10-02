@@ -16,12 +16,13 @@ load("//tensorflow/lite/experimental/lrt/qnn_sdk:ungrte_qnn.bzl", "ungrte_cc_lib
 
 package(
     # copybara:uncomment default_applicable_licenses = ["//tensorflow:license"],
-    default_visibility = ["//tensorflow/lite/experimental/lrt:__subpackages__"],
+    default_visibility = ["//visibility:private"],
 )
 
 ungrte_cc_library_with_qnn(
     name = "qnn_compiler_plugin",
     srcs = ["qnn_compiler_plugin.cc"],
+    visibility = ["//tensorflow/lite/experimental/lrt:__subpackages__"],
     deps = [
         # copybara:uncomment "//third_party/qairt:qnn_lib_headers",
         "//tensorflow/lite/experimental/lrt/core:api_internal",
