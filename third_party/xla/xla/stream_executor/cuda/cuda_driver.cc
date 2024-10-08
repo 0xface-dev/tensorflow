@@ -127,6 +127,11 @@ void GpuContext::SetActive() {
 
 bool GpuContext::IsActive() const { return CurrentContext() == context_; }
 
+absl::Status GpuContext::Synchronize() {
+  ScopedActivateContext activation(this);
+  return cuda::ToStatus(cuCtxSynchronize());
+}
+
 namespace {
 
 // Actually performs the work of CUDA initialization. Wrapped up in one-time
@@ -999,15 +1004,6 @@ absl::Status GpuDriver::AddStreamCallback(Context* context, CUstream stream,
   return cuda::ToStatus(cuLaunchHostFunc(stream, callback, data));
 }
 
-void GpuDriver::UnloadModule(Context* context, CUmodule module) {
-  ScopedActivateContext activated{context};
-  auto status = cuda::ToStatus(cuModuleUnload(module));
-  if (!status.ok()) {
-    LOG(ERROR) << "failed to unload module " << module
-               << "; leaking: " << status;
-  }
-}
-
 absl::StatusOr<GpuStreamHandle> GpuDriver::CreateStream(Context* context,
                                                         int priority) {
   ScopedActivateContext activated(context);
@@ -1215,11 +1211,6 @@ absl::Status GpuDriver::WaitStreamOnEvent(Context* context, CUstream stream,
                                           CUevent event) {
   ScopedActivateContext activation(context);
   return cuda::ToStatus(cuStreamWaitEvent(stream, event, 0 /* = flags */));
-}
-
-absl::Status GpuDriver::SynchronizeContext(Context* context) {
-  ScopedActivateContext activation(context);
-  return cuda::ToStatus(cuCtxSynchronize());
 }
 
 absl::Status GpuDriver::SynchronizeStream(Context* context, CUstream stream) {
