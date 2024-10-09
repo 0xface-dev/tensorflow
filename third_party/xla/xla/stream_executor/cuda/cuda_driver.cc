@@ -796,16 +796,6 @@ absl::Status GpuDriver::SynchronousMemsetUint32(Context* context,
                         "Failed to memset memory");
 }
 
-absl::Status GpuDriver::AsynchronousMemsetUint8(Context* context,
-                                                CUdeviceptr location,
-                                                uint8_t value,
-                                                size_t uint8_count,
-                                                CUstream stream) {
-  ScopedActivateContext activation(context);
-  return cuda::ToStatus(cuMemsetD8Async(location, value, uint8_count, stream),
-                        "Failed to enqueue async memset operation");
-}
-
 absl::Status GpuDriver::AddStreamCallback(Context* context, CUstream stream,
                                           StreamCallback callback, void* data) {
   // Note: flags param is required to be zero according to CUDA 6.0.
@@ -1078,74 +1068,6 @@ absl::Status GpuDriver::GetPointerAddressRange(CUdeviceptr dptr,
                                                CUdeviceptr* base,
                                                size_t* size) {
   return cuda::ToStatus(cuMemGetAddressRange(base, size, dptr));
-}
-
-// Helper function that turns the integer output of cuDeviceGetAttribute to type
-// T and wraps it in a absl::StatusOr.
-template <typename T>
-static absl::StatusOr<T> GetSimpleAttribute(CUdevice device,
-                                            CUdevice_attribute attribute) {
-  int value = -1;
-  TF_RETURN_IF_ERROR(cuda::ToStatus(
-      cuDeviceGetAttribute(&value, attribute, device),
-      absl::StrCat("Could not retrieve CUDA device attribute (", attribute)));
-  T converted = value;
-  return converted;
-}
-
-absl::StatusOr<int> GpuDriver::GetMultiprocessorCount(CUdevice device) {
-  return GetSimpleAttribute<int>(device,
-                                 CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT);
-}
-
-absl::StatusOr<int64_t> GpuDriver::GetMaxSharedMemoryPerCore(CUdevice device) {
-  return GetSimpleAttribute<int64_t>(
-      device, CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_MULTIPROCESSOR);
-}
-
-absl::StatusOr<int64_t> GpuDriver::GetMaxSharedMemoryPerBlock(CUdevice device) {
-  return GetSimpleAttribute<int64_t>(
-      device, CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK);
-}
-
-absl::StatusOr<int64_t> GpuDriver::GetMaxSharedMemoryPerBlockOptin(
-    CUdevice device) {
-  return GetSimpleAttribute<int64_t>(
-      device, CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN);
-}
-
-absl::StatusOr<int64_t> GpuDriver::GetMaxThreadsPerMultiprocessor(
-    CUdevice device) {
-  return GetSimpleAttribute<int64_t>(
-      device, CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_MULTIPROCESSOR);
-}
-
-absl::StatusOr<int64_t> GpuDriver::GetMaxRegistersPerBlock(CUdevice device) {
-  return GetSimpleAttribute<int64_t>(
-      device, CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_BLOCK);
-}
-
-absl::StatusOr<int64_t> GpuDriver::GetThreadsPerWarp(CUdevice device) {
-  return GetSimpleAttribute<int64_t>(device, CU_DEVICE_ATTRIBUTE_WARP_SIZE);
-}
-
-absl::Status GpuDriver::GetGridLimits(int* x, int* y, int* z, CUdevice device) {
-  int value;
-  TF_RETURN_IF_ERROR(cuda::ToStatus(
-      cuDeviceGetAttribute(&value, CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X, device),
-      "Could not get device attribute"));
-  *x = value;
-
-  TF_RETURN_IF_ERROR(cuda::ToStatus(
-      cuDeviceGetAttribute(&value, CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_Y, device),
-      "Could not get device attribute"));
-  *y = value;
-
-  TF_RETURN_IF_ERROR(cuda::ToStatus(
-      cuDeviceGetAttribute(&value, CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_Z, device),
-      "Could not get device attribute"));
-  *z = value;
-  return absl::OkStatus();
 }
 
 absl::StatusOr<int32_t> GpuDriver::GetDriverVersion() {
