@@ -742,23 +742,6 @@ absl::Status GpuDriver::LaunchKernel(
                    "; shared memory size: ", shared_mem_bytes));
 }
 
-absl::Status GpuDriver::SynchronousMemsetUint8(Context* context,
-                                               CUdeviceptr location,
-                                               uint8_t value, size_t size) {
-  ScopedActivateContext activation(context);
-  return cuda::ToStatus(cuMemsetD8(location, value, size),
-                        "Failed to memset memory");
-}
-
-absl::Status GpuDriver::SynchronousMemsetUint32(Context* context,
-                                                CUdeviceptr location,
-                                                uint32_t value,
-                                                size_t uint32_count) {
-  ScopedActivateContext activation(context);
-  return cuda::ToStatus(cuMemsetD32(location, value, uint32_count),
-                        "Failed to memset memory");
-}
-
 absl::Status GpuDriver::AddStreamCallback(Context* context, CUstream stream,
                                           StreamCallback callback, void* data) {
   // Note: flags param is required to be zero according to CUDA 6.0.
@@ -784,27 +767,6 @@ void GpuDriver::DestroyStream(Context* context, GpuStreamHandle stream) {
   } else {
     VLOG(2) << "successfully destroyed stream " << stream << " for context "
             << context;
-  }
-}
-
-void* GpuDriver::HostAllocate(Context* context, uint64_t bytes) {
-  ScopedActivateContext activation(context);
-  void* host_mem = nullptr;
-  // "Portable" memory is visible to all CUDA contexts. Safe for our use model.
-  auto status = cuda::ToStatus(
-      cuMemHostAlloc(&host_mem, bytes, CU_MEMHOSTALLOC_PORTABLE));
-  if (!status.ok()) {
-    LOG(ERROR) << "failed to alloc " << bytes << " bytes on host: " << status;
-  }
-  return host_mem;
-}
-
-void GpuDriver::HostDeallocate(Context* context, void* location) {
-  ScopedActivateContext activation(context);
-  auto status = cuda::ToStatus(cuMemFreeHost(location));
-  if (!status.ok()) {
-    LOG(ERROR) << "error deallocating host memory at " << location << ": "
-               << status;
   }
 }
 

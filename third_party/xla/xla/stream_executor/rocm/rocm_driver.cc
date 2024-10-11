@@ -565,24 +565,6 @@ absl::Status GpuDriver::LaunchKernel(
                       shared_mem_bytes, stream, kernel_params, extra);
 }
 
-absl::Status GpuDriver::SynchronousMemsetUint8(Context* context,
-                                               hipDeviceptr_t location,
-                                               uint8_t value, size_t size) {
-  ScopedActivateContext activation{context};
-  return ToStatus(wrap::hipMemsetD8(location, value, size),
-                  "Failed to memset memory");
-}
-
-absl::Status GpuDriver::SynchronousMemsetUint32(Context* context,
-                                                hipDeviceptr_t location,
-                                                uint32_t value,
-                                                size_t uint32_count) {
-  ScopedActivateContext activation{context};
-  void* pointer = absl::bit_cast<void*>(location);
-  return ToStatus(wrap::hipMemsetD32(pointer, value, uint32_count),
-                  "Failed to memset memory");
-}
-
 absl::Status GpuDriver::AddStreamCallback(Context* context,
                                           GpuStreamHandle stream,
                                           StreamCallback callback, void* data) {
@@ -607,27 +589,6 @@ void GpuDriver::DestroyStream(Context* context, GpuStreamHandle stream) {
   } else {
     VLOG(2) << "successfully destroyed stream " << stream << " for device "
             << context->device_ordinal();
-  }
-}
-
-void* GpuDriver::HostAllocate(Context* context, uint64_t bytes) {
-  ScopedActivateContext activation{context};
-  void* host_mem = nullptr;
-  // "Portable" memory is visible to all ROCM contexts. Safe for our use model.
-  hipError_t res = wrap::hipHostMalloc(&host_mem, bytes, hipHostMallocPortable);
-  if (res != hipSuccess) {
-    LOG(ERROR) << "failed to alloc " << bytes
-               << " bytes on host: " << ToString(res);
-  }
-  return host_mem;
-}
-
-void GpuDriver::HostDeallocate(Context* context, void* location) {
-  ScopedActivateContext activation{context};
-  hipError_t res = wrap::hipHostFree(location);
-  if (res != hipSuccess) {
-    LOG(ERROR) << "error deallocating host memory at " << location << ": "
-               << ToString(res);
   }
 }
 
