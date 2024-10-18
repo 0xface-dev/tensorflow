@@ -70,77 +70,6 @@ absl::Status GpuDriver::DestroyGraph(CUgraph graph) {
   return cuda::ToStatus(cuGraphDestroy(graph), "Failed to destroy CUDA graph");
 }
 
-static std::string_view StreamCaptureModeToString(
-    GpuDriver::StreamCaptureMode mode) {
-  switch (mode) {
-    case GpuDriver::StreamCaptureMode::kGlobal:
-      return "global";
-    case GpuDriver::StreamCaptureMode::kThreadLocal:
-      return "threadlocal";
-    case GpuDriver::StreamCaptureMode::kRelaxed:
-      return "relaxed";
-  }
-}
-
-absl::Status GpuDriver::StreamBeginCapture(CUstream stream,
-                                           StreamCaptureMode mode) {
-  CUstreamCaptureMode cu_mode;
-  switch (mode) {
-    case StreamCaptureMode::kGlobal:
-      cu_mode = CU_STREAM_CAPTURE_MODE_GLOBAL;
-      break;
-    case StreamCaptureMode::kThreadLocal:
-      cu_mode = CU_STREAM_CAPTURE_MODE_THREAD_LOCAL;
-      break;
-    case StreamCaptureMode::kRelaxed:
-      cu_mode = CU_STREAM_CAPTURE_MODE_RELAXED;
-      break;
-  }
-
-  VLOG(2) << "Beginning stream " << stream << " capture in "
-          << StreamCaptureModeToString(mode) << " mode";
-  return cuda::ToStatus(cuStreamBeginCapture(stream, cu_mode),
-                        "Failed to begin stream capture");
-}
-
-absl::Status GpuDriver::StreamBeginCaptureToGraph(CUstream stream,
-                                                  CUgraph graph,
-                                                  StreamCaptureMode mode) {
-  CUstreamCaptureMode cu_mode;
-  switch (mode) {
-    case StreamCaptureMode::kGlobal:
-      cu_mode = CU_STREAM_CAPTURE_MODE_GLOBAL;
-      break;
-    case StreamCaptureMode::kThreadLocal:
-      cu_mode = CU_STREAM_CAPTURE_MODE_THREAD_LOCAL;
-      break;
-    case StreamCaptureMode::kRelaxed:
-      cu_mode = CU_STREAM_CAPTURE_MODE_RELAXED;
-      break;
-  }
-
-#if CUDA_VERSION >= 12030
-  VLOG(2) << "Beginning stream " << stream << " capture in "
-          << StreamCaptureModeToString(mode) << " mode to graph " << graph;
-  return cuda::ToStatus(
-      cuStreamBeginCaptureToGraph(stream, graph,
-                                  /*dependencies=*/nullptr,
-                                  /*dependencyData=*/nullptr,
-                                  /*numDependencies=*/0, cu_mode),
-      "Failed to begin stream capture to graph");
-#else
-  return absl::UnimplementedError(
-      "StreamBeginCaptureToGraph is not implemented");
-#endif  // CUDA_VERSION >= 12030
-}
-
-absl::Status GpuDriver::StreamEndCapture(CUstream stream, CUgraph* graph) {
-  VLOG(2) << "End stream " << stream << " capture";
-
-  return cuda::ToStatus(cuStreamEndCapture(stream, graph),
-                        "Failed to end stream capture");
-}
-
 absl::Status GpuDriver::GraphInstantiate(CUgraphExec* exec, CUgraph graph,
                                          const GraphInstantiateFlags& flags) {
   VLOG(2) << "Instantiate CUDA executable graph from graph " << graph << " ("
@@ -172,16 +101,6 @@ absl::Status GpuDriver::GraphLaunch(CUgraphExec exec, CUstream stream) {
           << stream;
   return cuda::ToStatus(cuGraphLaunch(exec, stream),
                         "Failed to launch CUDA graph");
-}
-
-absl::Status GpuDriver::GraphNodeSetEnabled(CUgraphExec exec, CUgraphNode node,
-                                            bool enabled) {
-  // Node is enabled if value != 0, otherwise the node is disabled.
-  unsigned value = enabled ? 1 : 0;
-  VLOG(2) << "Set CUDA executable graph " << exec << " node " << node
-          << " enabled flag to " << value;
-  return cuda::ToStatus(cuGraphNodeSetEnabled(exec, node, value),
-                        "Failed to set CUDA graph node enabled flag");
 }
 
 absl::Status GpuDriver::GraphExecUpdate(CUgraphExec exec, CUgraph graph,

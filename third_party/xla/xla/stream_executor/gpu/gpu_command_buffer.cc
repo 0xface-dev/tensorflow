@@ -30,7 +30,6 @@ limitations under the License.
 #endif
 #include "absl/base/casts.h"
 #include "absl/container/inlined_vector.h"
-#include "absl/functional/any_invocable.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
@@ -40,6 +39,7 @@ limitations under the License.
 #include "absl/types/span.h"
 #include "xla/stream_executor/bit_pattern.h"
 #include "xla/stream_executor/command_buffer.h"
+#include "xla/stream_executor/cuda/cuda_platform_id.h"
 #include "xla/stream_executor/device_memory.h"
 #include "xla/stream_executor/gpu/gpu_driver.h"
 #include "xla/stream_executor/gpu/gpu_executor.h"
@@ -49,6 +49,7 @@ limitations under the License.
 #include "xla/stream_executor/kernel.h"
 #include "xla/stream_executor/kernel_spec.h"
 #include "xla/stream_executor/launch_dim.h"
+#include "xla/stream_executor/semantic_version.h"
 #include "xla/stream_executor/stream.h"
 #include "tsl/platform/env.h"
 #include "tsl/platform/errors.h"
@@ -187,53 +188,6 @@ static GpuCommandBuffer::GraphNodeHandle FromPlatformSpecificHandle(
   return absl::bit_cast<GpuCommandBuffer::GraphNodeHandle>(handle);
 }
 
-absl::Status GpuCommandBuffer::Trace(
-    Stream* stream, absl::AnyInvocable<absl::Status()> function) {
-  TF_RETURN_IF_ERROR(CheckNotFinalized());
-#if defined(TENSORFLOW_USE_ROCM)
-  TF_ASSIGN_OR_RETURN(size_t count, GpuDriver::GraphGetNodeCount(graph_));
-  if (count != 0 || !is_owned_graph_)
-    return absl::InternalError(
-        "Stream can't be traced on non empty command buffer");
-#endif  // TENSORFLOW_USE_ROCM
-
-  VLOG(5) << "Trace into GPU command buffer graph " << graph_
-          << " on a stream: " << stream;
-
-  auto gpu_stream = AsGpuStreamValue(stream);
-
-  // Switch stream into the capture mode.
-  uint64_t start_nanos = tsl::Env::Default()->NowNanos();
-#if !defined(TENSORFLOW_USE_ROCM)
-  TF_RETURN_IF_ERROR(GpuDriver::StreamBeginCaptureToGraph(
-      gpu_stream, graph_, GpuDriver::StreamCaptureMode::kThreadLocal));
-#else
-  TF_RETURN_IF_ERROR(GpuDriver::StreamBeginCapture(
-      gpu_stream, GpuDriver::StreamCaptureMode::kThreadLocal));
-#endif  // TENSORFLOW_USE_ROCM
-  auto traced = function();
-
-  // Always stop capturing the stream before checking `traced` result.
-  GpuGraphHandle captured_graph;
-  TF_RETURN_IF_ERROR(GpuDriver::StreamEndCapture(gpu_stream, &captured_graph));
-#if !defined(TENSORFLOW_USE_ROCM)
-  DCHECK(captured_graph == graph_) << "Stream capture should update graph_";
-#else
-  TF_RETURN_IF_ERROR(
-      GpuDriver::DestroyGraph(std::exchange(graph_, captured_graph)));
-#endif  // TENSORFLOW_USE_ROCM
-  uint64_t end_nanos = tsl::Env::Default()->NowNanos();
-
-  if (!traced.ok())
-    return absl::InternalError(
-        absl::StrCat("Failed to capture gpu graph: ", traced.message()));
-
-  VLOG(5) << "Traced into the GPU command buffer graph " << graph_ << " (took "
-          << (end_nanos - start_nanos) / 1000 << " μs)";
-
-  return absl::OkStatus();
-}
-
 GpuCommandBuffer::Dependencies GpuCommandBuffer::GetBarrier(
     ExecutionScopeId execution_scope_id) {
   ExecutionScope& execution_scope = execution_scopes_[execution_scope_id];
@@ -243,23 +197,22 @@ GpuCommandBuffer::Dependencies GpuCommandBuffer::GetBarrier(
 }
 
 absl::Status GpuCommandBuffer::DisableBarriersExecution(
-    GpuGraphExecHandle exec) {
-#if !defined(TENSORFLOW_USE_ROCM)
+    CommandBuffer& root_command_buffer) {
   ExecutionScope& execution_scope = execution_scopes_[kDefaulExecutionScope];
 
   for (GpuGraphBarrierInfo& barrier : execution_scope.barriers) {
     if (barrier.is_barrier_node) {
-      TF_RETURN_IF_ERROR(GpuDriver::GraphNodeSetEnabled(
-          exec, ToPlatformSpecificHandle(barrier.handle), false));
+      TF_RETURN_IF_ERROR(
+          SetNodeExecutionEnabled(barrier.handle, root_command_buffer, false));
     }
   }
   for (ConditionalCommandBuffers& cmd_buffers :
        execution_scope.conditional_command_buffers) {
     for (auto& cmd_buffer : cmd_buffers.command_buffers) {
-      TF_RETURN_IF_ERROR(cmd_buffer->DisableBarriersExecution(exec));
+      TF_RETURN_IF_ERROR(
+          cmd_buffer->DisableBarriersExecution(root_command_buffer));
     }
   }
-#endif  // TENSORFLOW_USE_ROCM
   return absl::OkStatus();
 }
 
@@ -964,9 +917,11 @@ absl::Status GpuCommandBuffer::Finalize() {
             << "; conditionals: " << num_cond_cmd_buffers
             << "; alive executable graphs: " << AliveExecs();
 
-#if !defined(TENSORFLOW_USE_ROCM) && CUDA_VERSION < 12040
-    TF_RETURN_IF_ERROR(DisableBarriersExecution(exec_));
-#endif
+    if (parent_->GetPlatform()->id() == cuda::kCudaPlatformId &&
+        parent_->GetDeviceDescription().driver_version() <
+            SemanticVersion(12, 4, 0)) {
+      TF_RETURN_IF_ERROR(DisableBarriersExecution(*this));
+    }
 
   } else if (mode_ == Mode::kPrimary && state_ == State::kUpdate) {
     // If this is a finalization after update, we don't have to do anything as

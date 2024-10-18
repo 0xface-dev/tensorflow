@@ -26,7 +26,6 @@ limitations under the License.
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/inlined_vector.h"
-#include "absl/functional/any_invocable.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/types/span.h"
@@ -162,9 +161,6 @@ class GpuCommandBuffer : public CommandBuffer {
   }
 
  private:
-  absl::Status Trace(Stream* stream,
-                     absl::AnyInvocable<absl::Status()> function) override;
-
   // We track the total number of allocated and alive executable graphs in the
   // process to track the command buffers resource usage. Executable graph
   // allocates resources on a GPU devices (rule of thumb is ~8kb per node), so
@@ -277,7 +273,9 @@ class GpuCommandBuffer : public CommandBuffer {
   // conditional command buffers). This is work around the fact that we can't
   // use empty nodes inside conditional CUDA graphs and instead we add no-op
   // kernel nodes, however large number of no-op kernels impacts performance.
-  absl::Status DisableBarriersExecution(GpuGraphExecHandle exec);
+  // The function needs access to the root command buffer which holds the
+  // executable graph.
+  absl::Status DisableBarriersExecution(CommandBuffer& root_command_buffer);
 
   // Launches CUDA kernels with packed arguments.
   absl::Status LaunchWithPackedArgs(
@@ -285,10 +283,12 @@ class GpuCommandBuffer : public CommandBuffer {
       const BlockDim& blocks, const Kernel& kernel,
       const KernelArgsPackedArrayBase& packed_args);
 
+ protected:
   // Returns OK status if command buffer is not finalized and it is still
   // possible to add new commands to it, otherwise returns internal error.
   absl::Status CheckNotFinalized();
 
+ private:
   // Returns OK status if the number of command buffers is equal to the expected
   // one, otherwise returns internal error.
   absl::Status CheckNumCommandBuffers(
@@ -410,6 +410,14 @@ class GpuCommandBuffer : public CommandBuffer {
   // Creates a new no-op node acting as a barrier and adds it to the graph.
   virtual absl::StatusOr<GraphNodeHandle> CreateBarrierNode(
       const Dependencies& dependencies) = 0;
+
+  // Enables or disables the execution of the given node in the graph.
+  // `root_command_buffer` is the root command buffer that holds the executable
+  // graph. Note that `this` must either by the same as the
+  // `root_command_buffer` or be a nested command buffer.
+  virtual absl::Status SetNodeExecutionEnabled(
+      GraphNodeHandle node_handle, CommandBuffer& root_command_buffer,
+      bool enabled) = 0;
 };
 
 }  // namespace stream_executor::gpu
