@@ -563,15 +563,14 @@ GpuCommandBuffer::CreateConditionalCommandBuffers(
     absl::Span<const GraphConditionalHandle> conditionals,
     absl::Span<const ConditionBuilder> builders) {
   std::vector<std::unique_ptr<GpuCommandBuffer>> cmd_buffers;
-
-  TF_ASSIGN_OR_RETURN(auto graphs, CreateConditionalNodes(execution_scope_id,
-                                                          type, conditionals));
+  cmd_buffers.reserve(conditionals.size());
 
   for (size_t i = 0; i < conditionals.size(); ++i) {
-    auto command_buffer = CreateNestedCommandBuffer(graphs[i]);
+    TF_ASSIGN_OR_RETURN(
+        auto command_buffer,
+        CreateConditionalNode(execution_scope_id, type, conditionals[i]));
     TF_RETURN_IF_ERROR(builders[i](command_buffer.get(), conditionals[i]));
     TF_RETURN_IF_ERROR(command_buffer->Finalize());
-
     cmd_buffers.push_back(std::move(command_buffer));
   }
 
@@ -594,38 +593,31 @@ absl::Status GpuCommandBuffer::UpdateConditionalCommandBuffers(
   return absl::OkStatus();
 }
 
-absl::StatusOr<std::vector<GpuGraphHandle>>
-GpuCommandBuffer::CreateConditionalNodes(
-    ExecutionScopeId execution_scope_id, ConditionType type,
-    absl::Span<const GraphConditionalHandle> conditionals) {
+absl::StatusOr<std::unique_ptr<GpuCommandBuffer>>
+GpuCommandBuffer::CreateConditionalNode(ExecutionScopeId execution_scope_id,
+                                        ConditionType type,
+                                        GraphConditionalHandle conditional) {
   ExecutionScope& execution_scope = execution_scopes_[execution_scope_id];
-
-  std::vector<GpuGraphHandle> conditional_graphs;
 
   using ConditionalParams = GpuDriver::GpuGraphConditionalNodeParams;
   using ConditionalResult = GpuDriver::GpuGraphConditionalNodeParams::Result;
 
-  for (GraphConditionalHandle handle : conditionals) {
-    Dependencies barrier = GetBarrier(execution_scope_id);
+  std::vector<GpuGraphNodeHandle> barrier =
+      ToPlatformSpecificHandles(GetBarrier(execution_scope_id));
 
-    ConditionalParams params;
-    params.type = type;
-    params.handle = ToPlatformSpecificHandle(handle);
-    params.context = parent_->gpu_context();
+  ConditionalParams params;
+  params.type = type;
+  params.handle = ToPlatformSpecificHandle(conditional);
+  params.context = parent_->gpu_context();
 
-    GpuGraphNodeHandle node_handle = nullptr;
+  GpuGraphNodeHandle node_handle;
+  TF_ASSIGN_OR_RETURN(
+      GpuDriver::GpuGraphNodeResult result,
+      GpuDriver::GraphAddNode(&node_handle, graph_, barrier, params));
 
-    TF_ASSIGN_OR_RETURN(
-        GpuDriver::GpuGraphNodeResult result,
-        GpuDriver::GraphAddNode(&node_handle, graph_,
-                                ToPlatformSpecificHandles(barrier), params));
-
-    conditional_graphs.push_back(std::get<ConditionalResult>(result).graph);
-    execution_scope.nodes.emplace_back().handle =
-        FromPlatformSpecificHandle(node_handle);
-  }
-
-  return conditional_graphs;
+  execution_scope.nodes.emplace_back().handle =
+      FromPlatformSpecificHandle(node_handle);
+  return CreateNestedCommandBuffer(std::get<ConditionalResult>(result).graph);
 }
 
 absl::Status GpuCommandBuffer::AddConditionalCommandNode(
