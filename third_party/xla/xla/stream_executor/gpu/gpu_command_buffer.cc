@@ -559,10 +559,13 @@ GpuCommandBuffer::CreateConditionalHandles(size_t num_handles) {
 
 absl::StatusOr<std::vector<std::unique_ptr<GpuCommandBuffer>>>
 GpuCommandBuffer::CreateConditionalCommandBuffers(
+    ExecutionScopeId execution_scope_id, ConditionType type,
     absl::Span<const GraphConditionalHandle> conditionals,
-    absl::Span<const GpuGraphHandle> graphs,
     absl::Span<const ConditionBuilder> builders) {
   std::vector<std::unique_ptr<GpuCommandBuffer>> cmd_buffers;
+
+  TF_ASSIGN_OR_RETURN(auto graphs, CreateConditionalNodes(execution_scope_id,
+                                                          type, conditionals));
 
   for (size_t i = 0; i < conditionals.size(); ++i) {
     auto command_buffer = CreateNestedCommandBuffer(graphs[i]);
@@ -625,7 +628,7 @@ GpuCommandBuffer::CreateConditionalNodes(
   return conditional_graphs;
 }
 
-absl::Status GpuCommandBuffer::CreateConditionalCommand(
+absl::Status GpuCommandBuffer::AddConditionalCommandNode(
     ExecutionScopeId execution_scope_id, ConditionType type,
     SetConditionFn set_condition, absl::Span<const ConditionBuilder> builders) {
   ExecutionScope& execution_scope = execution_scopes_[execution_scope_id];
@@ -645,10 +648,9 @@ absl::Status GpuCommandBuffer::CreateConditionalCommand(
     TF_RETURN_IF_ERROR(Barrier(execution_scope_id));
 
     // Create conditional command buffer for each builder.
-    TF_ASSIGN_OR_RETURN(
-        auto graphs, CreateConditionalNodes(execution_scope_id, type, handles));
-    TF_ASSIGN_OR_RETURN(auto cmd_buffers, CreateConditionalCommandBuffers(
-                                              handles, graphs, builders));
+    TF_ASSIGN_OR_RETURN(auto cmd_buffers,
+                        CreateConditionalCommandBuffers(
+                            execution_scope_id, type, handles, builders));
 
     // Keep track of created conditional handles and command buffers.
     execution_scope.conditional_command_buffers.push_back(
@@ -693,8 +695,8 @@ absl::Status GpuCommandBuffer::If(ExecutionScopeId execution_scope_id,
   std::array<ConditionBuilder, 1> builders = {
       ToConditionBuilder(std::move(then_builder))};
 
-  return CreateConditionalCommand(execution_scope_id, ConditionType::kIf,
-                                  set_cond_fn, builders);
+  return AddConditionalCommandNode(execution_scope_id, ConditionType::kIf,
+                                   set_cond_fn, builders);
 }
 
 absl::Status GpuCommandBuffer::IfElse(ExecutionScopeId execution_scope_id,
@@ -710,8 +712,8 @@ absl::Status GpuCommandBuffer::IfElse(ExecutionScopeId execution_scope_id,
       ToConditionBuilder(std::move(then_builder)),
       ToConditionBuilder(std::move(else_builder))};
 
-  return CreateConditionalCommand(execution_scope_id, ConditionType::kIf,
-                                  set_cond_fn, builders);
+  return AddConditionalCommandNode(execution_scope_id, ConditionType::kIf,
+                                   set_cond_fn, builders);
 }
 
 absl::Status GpuCommandBuffer::Case(ExecutionScopeId execution_scope_id,
@@ -752,7 +754,7 @@ absl::Status GpuCommandBuffer::Case(ExecutionScopeId execution_scope_id,
           ToConditionBuilder(std::move(branches[branch_offset])));
     }
 
-    TF_RETURN_IF_ERROR(CreateConditionalCommand(
+    TF_RETURN_IF_ERROR(AddConditionalCommandNode(
         execution_scope_id, ConditionType::kIf, set_cond_fn, builders));
     batch_offset += batch_size;
   }
@@ -783,8 +785,8 @@ absl::Status GpuCommandBuffer::For(ExecutionScopeId execution_scope_id,
 
   std::array<ConditionBuilder, 1> builders = {std::move(body)};
 
-  return CreateConditionalCommand(execution_scope_id, ConditionType::kWhile,
-                                  set_cond_fn, builders);
+  return AddConditionalCommandNode(execution_scope_id, ConditionType::kWhile,
+                                   set_cond_fn, builders);
 }
 
 absl::Status GpuCommandBuffer::While(ExecutionScopeId execution_scope_id,
@@ -810,8 +812,8 @@ absl::Status GpuCommandBuffer::While(ExecutionScopeId execution_scope_id,
 
   std::array<ConditionBuilder, 1> builders = {std::move(body)};
 
-  return CreateConditionalCommand(execution_scope_id, ConditionType::kWhile,
-                                  set_cond_fn, builders);
+  return AddConditionalCommandNode(execution_scope_id, ConditionType::kWhile,
+                                   set_cond_fn, builders);
 }
 
 absl::Status GpuCommandBuffer::Finalize() {
