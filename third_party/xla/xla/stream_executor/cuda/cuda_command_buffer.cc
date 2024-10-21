@@ -65,6 +65,7 @@ CUdeviceptr AsDevicePtr(const DeviceMemoryBase& mem) {
 }
 
 using GraphNodeHandle = GpuCommandBuffer::GraphNodeHandle;
+using GraphConditionalHandle = GpuCommandBuffer::GraphConditionalHandle;
 
 // Converts a platform independent GraphNodeHandle into a CUDA specific
 // CUgraphNode.
@@ -88,6 +89,12 @@ std::vector<CUgraphNode> ToCudaGraphHandles(
 // GraphNodeHandle.
 GraphNodeHandle FromCudaGraphHandle(CUgraphNode handle) {
   return absl::bit_cast<GraphNodeHandle>(handle);
+}
+
+// Converts a CUDA specific CUgraphConditionalHandle into a platform
+// independent GraphConditionalHandle.
+GraphConditionalHandle FromCudaGraphHandle(CUgraphConditionalHandle handle) {
+  return absl::bit_cast<GraphConditionalHandle>(handle);
 }
 }  // namespace
 
@@ -493,4 +500,51 @@ absl::Status CudaCommandBuffer::LaunchGraph(Stream* stream) {
   return cuda::ToStatus(cuGraphLaunch(exec_, AsGpuStreamValue(stream)),
                         "Failed to launch CUDA graph");
 }
+absl::StatusOr<size_t> CudaCommandBuffer::GetNodeCount() const {
+  size_t num_nodes;
+  TF_RETURN_IF_ERROR(
+      cuda::ToStatus(cuGraphGetNodes(graph_, /*nodes=*/nullptr, &num_nodes)));
+  return num_nodes;
+}
+
+absl::Status CudaCommandBuffer::PrepareFinalization() {
+  // TODO(b/362769658): Remove this workaround when cuda supports conditionals
+  // with empty graphs.
+  TF_ASSIGN_OR_RETURN(auto node_count, GetNodeCount());
+  if (node_count > 0) {
+    return absl::OkStatus();
+  }
+
+  TF_ASSIGN_OR_RETURN(NoOpKernel * noop, GetNoOpKernel());
+  TF_RETURN_IF_ERROR(CommandBuffer::Launch(*noop, kDefaulExecutionScope,
+                                           ThreadDim(), BlockDim()));
+
+  return absl::OkStatus();
+}
+
+absl::StatusOr<GraphConditionalHandle>
+CudaCommandBuffer::CreateConditionalHandle() {
+  constexpr int kDefaultLaunchValue = 0;
+  constexpr int kNoFlags = 0;
+  VLOG(2) << "Create conditional handle for a graph " << graph_
+          << "; context: " << parent_->gpu_context()
+          << "; default_launch_value: " << kDefaultLaunchValue
+          << "; flags: " << kNoFlags;
+
+#if CUDA_VERSION >= 12030
+  CUgraphConditionalHandle handle;
+  TF_RETURN_IF_ERROR(cuda::ToStatus(
+      cuGraphConditionalHandleCreate(
+          &handle, graph_,
+          tensorflow::down_cast<CudaContext*>(parent_->gpu_context())
+              ->context(),
+          kDefaultLaunchValue, kNoFlags),
+      "Failed to create conditional handle for a CUDA graph"));
+  return FromCudaGraphHandle(handle);
+#else
+  return absl::UnimplementedError(
+      "CUDA graph conditional nodes are not implemented");
+#endif  // CUDA_VERSION >= 12030
+}
+
 }  // namespace stream_executor::gpu
