@@ -508,6 +508,11 @@ class Delegate {
   explicit Delegate(const TfLiteXNNPackDelegateOptions* options,
                     xnn_workspace_t workspace,
                     TfLiteContext* context = nullptr) {
+    tflite::Subgraph* this_subgraph =
+        reinterpret_cast<tflite::Subgraph*>(context->impl_);
+    int num_subgraphs = this_subgraph->GetSubgraphs()->size();
+    static_unpacked_data_map_.resize(num_subgraphs);
+    static_unpacked_data_.resize(num_subgraphs);
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
     pthreadpool_t threadpool = nullptr;
 #ifdef TFLITE_KERNEL_USE_XNNPACK
@@ -727,10 +732,12 @@ class Delegate {
 
   // Unpacked data for quasi-static tensors, i.e. tensors produced by
   // dequantizing or unpacking static buffers.
-  std::vector<char> static_unpacked_data_;
+  // One map per subgraph is stored.
+  std::vector<std::vector<char>> static_unpacked_data_;
   // Mapping from a tensor index for a quasi-static tensor to the offset to
   // its unpacked data within static_unpacked_data_.
-  std::unordered_map<int, size_t> static_unpacked_data_map_;
+  // One map per subgraph is stored.
+  std::vector<std::unordered_map<int, size_t>> static_unpacked_data_map_;
   // Set of indices of nodes which unpack static data, e.g. Dequantize
   // operators which convert FP16 static weights to FP32. These nodes are simply
   // ignored in the delegate implementation, because their outputs are
@@ -825,6 +832,9 @@ class Subgraph {
   static Subgraph* Create(TfLiteContext* context,
                           const TfLiteDelegateParams* params,
                           Delegate& delegate) {
+    tflite::Subgraph* this_subgraph =
+        reinterpret_cast<tflite::Subgraph*>(context->impl_);
+    int subgraph_index = this_subgraph->GetSubgraphIndex();
     // Map tensors identifiers before packing anything.
     if (delegate.weight_cache_provider_.IsActive()) {
       delegate.weight_cache_provider_.MapTensorIdentifiers(
@@ -841,7 +851,8 @@ class Subgraph {
       const int output_tensor_idx = params->output_tensors->data[o];
       // Exclude quasi-static tensors and shared variable tensors which may have
       // become subgraph outputs after partitioning.
-      if (delegate.static_unpacked_data_map_.count(output_tensor_idx) == 0 &&
+      if (delegate.static_unpacked_data_map_[subgraph_index].count(
+              output_tensor_idx) == 0 &&
           context->tensors[output_tensor_idx].type != kTfLiteResource) {
         outputs.insert(output_tensor_idx);
       }
@@ -1027,9 +1038,11 @@ class Subgraph {
         data = context->tensors[t].data.raw_const;
       } else {
         // Check for quasi-static data.
-        const auto it = delegate.static_unpacked_data_map_.find(t);
-        if (it != delegate.static_unpacked_data_map_.end()) {
-          data = delegate.static_unpacked_data_.data() + it->second;
+        const auto it =
+            delegate.static_unpacked_data_map_[subgraph_index].find(t);
+        if (it != delegate.static_unpacked_data_map_[subgraph_index].end()) {
+          data = delegate.static_unpacked_data_[subgraph_index].data() +
+                 it->second;
         }
       }
       if (inputs.count(t) != 0) {
@@ -1096,7 +1109,7 @@ class Subgraph {
     // Create a set of quasi-static tensors for VisitNode function
     std::unordered_set<int> quasi_static_tensors;
     for (const std::pair<const int, size_t>& entry :
-         delegate.static_unpacked_data_map_) {
+         delegate.static_unpacked_data_map_[subgraph_index]) {
       quasi_static_tensors.insert(entry.first);
     }
 
@@ -7118,7 +7131,10 @@ class Subgraph {
 
 TfLiteIntArray* Delegate::PrepareOpsToDelegate(TfLiteContext* context) {
   // Clear previous data, in case the delegate is reused without re-creation.
-  static_unpacked_data_map_.clear();
+  tflite::Subgraph* this_subgraph =
+      reinterpret_cast<tflite::Subgraph*>(context->impl_);
+  int subgraph_index = this_subgraph->GetSubgraphIndex();
+  static_unpacked_data_map_[subgraph_index].clear();
   static_unpack_nodes_.clear();
   static_sparse_weights_.clear();
   variable_holder_.ClearTensorIdToGlobalId();
@@ -7324,8 +7340,9 @@ TfLiteIntArray* Delegate::PrepareOpsToDelegate(TfLiteContext* context) {
 
     // Consider the case when the input to unpacking node is quasi-static.
     const auto static_unpacked_input_it_ =
-        static_unpacked_data_map_.find(node->inputs->data[0]);
-    if (static_unpacked_input_it_ == static_unpacked_data_map_.end()) {
+        static_unpacked_data_map_[subgraph_index].find(node->inputs->data[0]);
+    if (static_unpacked_input_it_ ==
+        static_unpacked_data_map_[subgraph_index].end()) {
       if (input_tensor.allocation_type != kTfLiteMmapRo) {
         TF_LITE_KERNEL_LOG(
             context,
@@ -7360,16 +7377,21 @@ TfLiteIntArray* Delegate::PrepareOpsToDelegate(TfLiteContext* context) {
     }
 
     // Align to XNN_EXTRA_BYTES bytes
-    while (static_unpacked_data_.size() % XNN_EXTRA_BYTES != 0) {
-      static_unpacked_data_.push_back(0);
+    while (static_unpacked_data_[subgraph_index].size() % XNN_EXTRA_BYTES !=
+           0) {
+      static_unpacked_data_[subgraph_index].push_back(0);
     }
-    const size_t tensor_offset = static_unpacked_data_.size();
-    static_unpacked_data_.resize(tensor_offset + context->tensors[t].bytes);
+    const size_t tensor_offset = static_unpacked_data_[subgraph_index].size();
+    static_unpacked_data_[subgraph_index].resize(tensor_offset +
+                                                 context->tensors[t].bytes);
 
-    char* unpacked_data = static_unpacked_data_.data() + tensor_offset;
+    char* unpacked_data =
+        static_unpacked_data_[subgraph_index].data() + tensor_offset;
     const char* packed_data =
-        static_unpacked_input_it_ != static_unpacked_data_map_.end()
-            ? static_unpacked_data_.data() + static_unpacked_input_it_->second
+        static_unpacked_input_it_ !=
+                static_unpacked_data_map_[subgraph_index].end()
+            ? static_unpacked_data_[subgraph_index].data() +
+                  static_unpacked_input_it_->second
             : static_cast<const char*>(input_tensor.data.data);
     switch (registration->builtin_code) {
       case kTfLiteBuiltinDequantize: {
@@ -7475,7 +7497,7 @@ TfLiteIntArray* Delegate::PrepareOpsToDelegate(TfLiteContext* context) {
         return nullptr;  // Hard error.
     }
 
-    static_unpacked_data_map_[t] = tensor_offset;
+    static_unpacked_data_map_[subgraph_index][t] = tensor_offset;
   }
 
   // Now that the unpacking is done, we can update the weight cache mappings.
@@ -7495,13 +7517,16 @@ TfLiteIntArray* Delegate::PrepareOpsToDelegate(TfLiteContext* context) {
       return nullptr;  // Hard error.
     }
     const TfLiteTensor& input_tensor = context->tensors[node->inputs->data[0]];
-    const auto tensor_offset = static_unpacked_data_map_[t];
-    char* unpacked_data = static_unpacked_data_.data() + tensor_offset;
+    const auto tensor_offset = static_unpacked_data_map_[subgraph_index][t];
+    char* unpacked_data =
+        static_unpacked_data_[subgraph_index].data() + tensor_offset;
     const auto static_unpacked_input_it_ =
-        static_unpacked_data_map_.find(node->inputs->data[0]);
+        static_unpacked_data_map_[subgraph_index].find(node->inputs->data[0]);
     const char* packed_data =
-        static_unpacked_input_it_ != static_unpacked_data_map_.end()
-            ? static_unpacked_data_.data() + static_unpacked_input_it_->second
+        static_unpacked_input_it_ !=
+                static_unpacked_data_map_[subgraph_index].end()
+            ? static_unpacked_data_[subgraph_index].data() +
+                  static_unpacked_input_it_->second
             : static_cast<const char*>(input_tensor.data.data);
     weight_cache_provider_.RemapDataBuffer(packed_data, unpacked_data);
   }
