@@ -161,12 +161,6 @@ class NcclApi : public GpuCollectives {
       absl::Span<const Communicator* const> comms, int32_t color,
       absl::Span<const RankId> keys, std::optional<Config> config) = 0;
 
-  // Abort any uncompleted operations and destroys the communicator. Frees
-  // resources that are allocated to a communicator object comm.
-  //
-  // https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/api/comms.html#ncclcommabort
-  virtual absl::Status CommAbort(Communicator* comm) = 0;
-
   // Finalize a communicator object comm.
   //
   // https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/api/comms.html#ncclcommdestroy
@@ -176,11 +170,6 @@ class NcclApi : public GpuCollectives {
   //
   // https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/api/comms.html#ncclcommcount
   virtual absl::StatusOr<int32_t> CommCount(Communicator* comm) = 0;
-
-  // Queries the progress and potential errors of asynchronous operations
-  //
-  // https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/api/comms.html#ncclcommgetasyncerror
-  virtual absl::Status CommGetAsyncError(Communicator* comm) = 0;
 
   // Starts a group call.
   //

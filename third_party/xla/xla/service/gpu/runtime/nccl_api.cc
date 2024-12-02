@@ -302,12 +302,9 @@ class DefaultNcclApi final : public NcclApi {
       absl::Span<const Communicator* const> comms, int32_t color,
       absl::Span<const RankId> keys, std::optional<Config> config) final;
 
-  absl::Status CommAbort(Communicator* comm) final;
   absl::Status CommFinalize(Communicator* comm) final;
 
   absl::StatusOr<int32_t> CommCount(Communicator* comm) final;
-
-  absl::Status CommGetAsyncError(Communicator* comm) final;
 
   absl::Status GroupStart() final;
   absl::Status GroupEnd() final;
@@ -483,11 +480,6 @@ DefaultNcclApi::CommSplit(absl::Span<const Communicator* const> comms,
 #endif  // !defined(TENSORFLOW_USE_ROCM) || TF_ROCM_VERSION >= 60000
 }
 
-absl::Status DefaultNcclApi::CommAbort(Communicator* comm) {
-  VLOG(1) << "Abort NCCL communicator: " << comm;
-  return XLA_NCCL_STATUS(ncclCommAbort(Cast(comm)));
-}
-
 absl::Status DefaultNcclApi::CommFinalize(Communicator* comm) {
   VLOG(1) << "Finalize NCCL communicator: " << comm;
   return XLA_NCCL_STATUS(ncclCommFinalize(Cast(comm)));
@@ -498,18 +490,6 @@ absl::StatusOr<int32_t> DefaultNcclApi::CommCount(Communicator* comm) {
   int32_t count;
   XLA_NCCL_RETURN_IF_ERROR(ncclCommCount(Cast(comm), &count));
   return count;
-}
-
-absl::Status DefaultNcclApi::CommGetAsyncError(Communicator* comm) {
-  VLOG(5) << "Get last async error for NCCL communicator: " << comm;
-
-  ncclResult_t async_err;
-  XLA_NCCL_RETURN_IF_ERROR(ncclCommGetAsyncError(Cast(comm), &async_err));
-  if (async_err == ncclSuccess) return absl::OkStatus();
-
-  return absl::InternalError(absl::StrCat(
-      ncclGetErrorString(async_err),
-      ". Last NCCL error (maybe unrelated): ", ncclGetLastError(Cast(comm))));
 }
 
 absl::Status DefaultNcclApi::GroupStart() {
