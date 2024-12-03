@@ -74,6 +74,8 @@ constexpr LiteRtOpCode kSupportedOps[] = {
   kLiteRtOpCodeTflFullyConnected,
   kLiteRtOpCodeTflEmbeddingLookup,
   kLiteRtOpCodeTflLogicalAnd,
+  kLiteRtOpCodeTflLess,
+  kLiteRtOpCodeTflGreater,
 };
 // clang-format on
 
