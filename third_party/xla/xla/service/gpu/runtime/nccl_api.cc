@@ -293,10 +293,6 @@ ScopedPersistentPlanAllocator::~ScopedPersistentPlanAllocator() {
 // itself. It is available only if NCCL + CUDA are configured at compile time.
 class DefaultNcclApi final : public NcclCollectives {
  public:
-  absl::StatusOr<std::vector<std::unique_ptr<Communicator>>> CommSplit(
-      absl::Span<const Communicator* const> comms, int32_t color,
-      absl::Span<const RankId> keys, std::optional<Config> config) final;
-
   absl::Status AllReduce(se::DeviceMemoryBase send_buffer,
                          se::DeviceMemoryBase recv_buffer, PrimitiveType dtype,
                          size_t count, ReductionKind reduction_kind,
@@ -329,12 +325,6 @@ class DefaultNcclApi final : public NcclCollectives {
                     se::Stream* stream) final;
   absl::Status RecvPtrFromPeer(void* ptr, int32_t peer, Communicator* comm,
                                se::Stream* stream) final;
-
-  absl::StatusOr<NcclRegisteredBufferHandle> RegisterBuffer(
-      Communicator* comm, se::DeviceMemoryBase buffer) final;
-
-  absl::StatusOr<NcclRegisteredBufferHandle> DeregisterBuffer(
-      Communicator* comm, NcclRegisteredBufferHandle handle) final;
 };
 
 NcclApi* NcclApi::Default() {
@@ -343,79 +333,6 @@ NcclApi* NcclApi::Default() {
 }
 
 bool NcclApi::HasNcclSupport() { return true; }
-
-static absl::StatusOr<ncclUniqueId> AsNcclUniqueId(const CliqueId& clique_id) {
-  if (clique_id.size() != NCCL_UNIQUE_ID_BYTES) {
-    return Internal(
-        "CliqueId size is not equal to NCCL_UNIQUE_ID_BYTES: %d vs %d",
-        clique_id.size(), NCCL_UNIQUE_ID_BYTES);
-  }
-  ncclUniqueId id;
-  absl::c_copy(clique_id.data(), id.internal);
-  return id;
-}
-
-absl::StatusOr<std::vector<std::unique_ptr<Communicator>>>
-DefaultNcclApi::CommSplit(absl::Span<const Communicator* const> comms,
-                          int32_t color, absl::Span<const RankId> keys,
-                          std::optional<Config> config) {
-  auto rank_formatter = [](std::string* str, RankId rank) {
-    absl::StrAppend(str, rank.value());
-  };
-
-  VLOG(1) << absl::StreamFormat(
-      "Split %d NCCL communicators using color %d and keys: [%s]", comms.size(),
-      color, absl::StrJoin(keys, ",", rank_formatter));
-
-#if !defined(TENSORFLOW_USE_ROCM) || TF_ROCM_VERSION >= 60000
-  if (keys.size() != comms.size()) {
-    return absl::InvalidArgumentError(
-        absl::StrFormat("Comms and keys must have the same size, but %d != %d",
-                        comms.size(), keys.size()));
-  }
-
-  ncclConfig_t comm_config = NCCL_CONFIG_INITIALIZER;
-  if (config.has_value()) {
-    comm_config.splitShare = config.value().split_share;
-    // If max_nchannels is set, then we don't want to
-    // inherit from parent comm.
-    if (config.value().max_nchannels > 0) {
-      comm_config.maxCTAs = config.value().max_nchannels;
-      VLOG(1) << "CommSplit maximum number of channels "
-              << " is set to: " << comm_config.maxCTAs;
-    }
-  }
-
-  // In contrast to grouped initialization communicator splitting initializes
-  // communicators only after a successful call to `GroupEnd`, so we keep a
-  // vector of handles and after successful splitting convert to RAII wrappers.
-  std::vector<ncclComm_t> split_comms_handles;
-  split_comms_handles.resize(comms.size(), nullptr);
-
-  ncclConfig_t* comm_config_ptr = config.has_value() ? &comm_config : nullptr;
-  TF_RETURN_IF_ERROR(GroupStart());
-  for (size_t i = 0; i < comms.size(); ++i) {
-    VLOG(1) << "Split NCCL communicator " << comms[i] << " with color " << color
-            << " and key " << keys[i];
-    XLA_NCCL_RETURN_IF_ERROR(ncclCommSplit(
-        Cast(comms[i]), color, keys[i].value(), &split_comms_handles[i],
-        /*config=*/comm_config_ptr));
-  }
-  TF_RETURN_IF_ERROR(GroupEnd());
-
-  std::vector<std::unique_ptr<Communicator>> split_comms;
-  split_comms.reserve(split_comms_handles.size());
-  for (size_t i = 0; i < split_comms_handles.size(); ++i) {
-    split_comms.emplace_back(
-        std::make_unique<NcclCommunicator>(split_comms_handles[i]));
-  }
-  return split_comms;
-#else
-  return absl::UnimplementedError(
-      absl::StrFormat("%s:%d: NCCL operation ncclCommSplit not implemented",
-                      __FILE__, __LINE__));
-#endif  // !defined(TENSORFLOW_USE_ROCM) || TF_ROCM_VERSION >= 60000
-}
 
 absl::Status DefaultNcclApi::AllReduce(se::DeviceMemoryBase send_buffer,
                                        se::DeviceMemoryBase recv_buffer,
@@ -557,32 +474,4 @@ absl::Status DefaultNcclApi::RecvPtrFromPeer(void* ptr, int32_t peer,
                                   se::gpu::AsGpuStreamValue(stream)));
 }
 
-absl::StatusOr<NcclApi::NcclRegisteredBufferHandle>
-DefaultNcclApi::RegisterBuffer(Communicator* comm,
-                               se::DeviceMemoryBase buffer) {
-  VLOG(3) << absl::StreamFormat(
-      "Register buffer for NCCL communicator; buffer=%p; size=%d; comm=%p",
-      buffer.opaque(), buffer.size(), comm);
-  void* handle = nullptr;
-#if (NCCL_VERSION_CODE >= 21901)
-  XLA_NCCL_RETURN_IF_ERROR(
-      ncclCommRegister(Cast(comm), buffer.opaque(), buffer.size(), &handle));
-#endif  // NCCL_VERSION_CODE >= 21901
-  return reinterpret_cast<NcclRegisteredBufferHandle>(handle);
-}
-
-absl::StatusOr<NcclApi::NcclRegisteredBufferHandle>
-DefaultNcclApi::DeregisterBuffer(Communicator* comm,
-                                 NcclRegisteredBufferHandle handle) {
-  VLOG(3) << absl::StreamFormat(
-      "Deregister buffer for NCCL communicator; handle=%p; comm=%p", handle,
-      comm);
-#if (NCCL_VERSION_CODE >= 21901)
-  return XLA_NCCL_STATUS(
-      ncclCommDeregister(Cast(comm), reinterpret_cast<void*>(handle)));
-#else
-  return absl::UnimplementedError(
-      "ncclCommDeregister is unavailable in this build.");
-#endif  // NCCL_VERSION_CODE >= 21901
-}
 }  // namespace xla::gpu
