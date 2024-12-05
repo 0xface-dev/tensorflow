@@ -17,7 +17,6 @@ limitations under the License.
 #define XLA_SERVICE_GPU_RUNTIME_NCCL_API_H_
 
 #include "xla/backends/gpu/collectives/gpu_collectives.h"
-#include "xla/xla_data.pb.h"
 
 namespace xla::gpu {
 
@@ -25,22 +24,7 @@ namespace xla::gpu {
 // NcclApi
 //===----------------------------------------------------------------------===//
 
-// NcclApi hides implementation detail of collective operations built on top of
-// NCCL library so that no other parts of XLA should include nccl.h header
-// directly (or indirectly).
-
-class NcclApi : public GpuCollectives {
- public:
-  virtual ~NcclApi() = default;
-
-  // Returns a default NcclApi for a current process. Can be a real one based on
-  // NCCL or a stub if XLA compiled without NCCL or CUDA support.
-  static NcclApi* Default();
-
-  // Returns true if XLA is compiled with NCCL support, otherwise returns false.
-  // If false, Default() will return a stub implementation.
-  static bool HasNcclSupport();
-};
+using NcclApi = GpuCollectives;
 
 }  // namespace xla::gpu
 
