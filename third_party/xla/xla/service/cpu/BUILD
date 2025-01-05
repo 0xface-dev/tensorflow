@@ -1386,6 +1386,7 @@ xla_cc_test(
     tags = ["not_run:arm"],
     deps = [
         ":cpu_instruction_fusion",
+        "//xla:literal_util",
         "//xla:shape_util",
         "//xla:xla_data_proto_cc",
         "//xla/hlo/ir:hlo",
@@ -1539,6 +1540,7 @@ xla_cc_test(
     deps = [
         ":conv_canonicalization",
         ":target_machine_features_stub",
+        "//xla:literal_util",
         "//xla:test",
         "//xla:test_helpers",
         "//xla:util",
@@ -1983,6 +1985,7 @@ cc_library(
         "//xla:util",
         "//xla:xla_data_proto_cc",
         "//xla/backends/cpu/collectives:cpu_collectives",
+        "//xla/core/collectives:communicator",
         "//xla/core/collectives:rank_id",
         "//xla/service:collective_ops_utils",
         "//xla/service:global_device_id",
