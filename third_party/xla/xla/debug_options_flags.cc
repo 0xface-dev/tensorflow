@@ -1817,9 +1817,6 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
       "Forces any reductions during matrix multiplications to use the "
       "accumulator type and not the output type. The precision of the dot "
       "operation may not increase that much if there is output fusion."));
-  flag_list->push_back(tsl::Flag("xla_gpu_triton_fusion_level",
-                                 noop_flag_setter<int>, 2,
-                                 "[Deprecated, do not use]"));
   flag_list->push_back(tsl::Flag(
       "xla_gpu_dump_autotuned_gemm_fusions",
       bool_setter_for(&DebugOptions::set_xla_gpu_dump_autotuned_gemm_fusions),
@@ -1990,9 +1987,6 @@ void MakeDebugOptionsFlags(std::vector<tsl::Flag>* flag_list,
       stream_executor::IsLibNvJitLinkSupported(),
       "Use libnvjitlink for PTX-to-GPU-assembly compilation instead of "
       "calling ptxas."));
-  flag_list->push_back(tsl::Flag("xla_gpu_enable_dot_strength_reduction",
-                                 noop_flag_setter<bool>, true,
-                                 "[Deprecated, do not use]"));
   flag_list->push_back(tsl::Flag(
       "xla_gpu_enable_bf16_6way_gemm",
       bool_setter_for(&DebugOptions::set_xla_gpu_enable_bf16_6way_gemm),
