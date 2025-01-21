@@ -21,6 +21,7 @@
 #include <string>
 #include <utility>
 
+#include "absl/algorithm/container.h"
 #include "absl/strings/string_view.h"
 #include "tensorflow/lite/c/c_api_opaque.h"
 #include "tensorflow/lite/c/c_api_types.h"
@@ -30,6 +31,7 @@
 #include "tensorflow/lite/experimental/litert/c/litert_dispatch_delegate.h"
 #include "tensorflow/lite/experimental/litert/c/litert_logging.h"
 #include "tensorflow/lite/experimental/litert/c/litert_model.h"
+#include "tensorflow/lite/experimental/litert/c/litert_tensor_buffer.h"
 #include "tensorflow/lite/experimental/litert/c/litert_tensor_buffer_requirements.h"
 #include "tensorflow/lite/experimental/litert/cc/litert_buffer_ref.h"
 #include "tensorflow/lite/experimental/litert/cc/litert_expected.h"
@@ -293,7 +295,7 @@ TfLiteStatus DispatchDelegateKernel::Init(
     }
     auto tensor_type = ConvertTensorType(tfl_opaque_tensor);
     if (!tensor_type) {
-      LITERT_LOG(LITERT_ERROR, "%s", tensor_type.Error().Message().data());
+      LITERT_LOG(LITERT_ERROR, "%s", tensor_type.Error().Message().c_str());
       return kTfLiteError;
     }
     auto input_buffer_requirements =
@@ -315,7 +317,7 @@ TfLiteStatus DispatchDelegateKernel::Init(
     }
     auto tensor_type = ConvertTensorType(tfl_opaque_tensor);
     if (!tensor_type) {
-      LITERT_LOG(LITERT_ERROR, "%s", tensor_type.Error().Message().data());
+      LITERT_LOG(LITERT_ERROR, "%s", tensor_type.Error().Message().c_str());
       return kTfLiteError;
     }
     auto output_buffer_requirements =
@@ -374,7 +376,7 @@ TfLiteStatus DispatchDelegateKernel::CreateAndSetBuffer(
 
   auto tensor_type = ConvertTensorType(tfl_opaque_tensor);
   if (!tensor_type) {
-    LITERT_LOG(LITERT_ERROR, "%s", tensor_type.Error().Message().data());
+    LITERT_LOG(LITERT_ERROR, "%s", tensor_type.Error().Message().c_str());
     return kTfLiteError;
   }
 
@@ -384,7 +386,7 @@ TfLiteStatus DispatchDelegateKernel::CreateAndSetBuffer(
     if (auto cached_tensor_type = cached_tensor_buffer.TensorType();
         !cached_tensor_type) {
       LITERT_LOG(LITERT_ERROR, "%s",
-                 cached_tensor_type.Error().Message().data());
+                 cached_tensor_type.Error().Message().c_str());
       return kTfLiteError;
     }
 
@@ -400,7 +402,7 @@ TfLiteStatus DispatchDelegateKernel::CreateAndSetBuffer(
       GetBufferRequirements(*tensor_type, buffer_index, is_input);
   if (!tensor_buffer_requirements) {
     LITERT_LOG(LITERT_ERROR, "%s",
-               tensor_buffer_requirements.Error().Message().data());
+               tensor_buffer_requirements.Error().Message().c_str());
     return kTfLiteError;
   }
 
@@ -408,7 +410,7 @@ TfLiteStatus DispatchDelegateKernel::CreateAndSetBuffer(
       tensor_buffer_requirements->SupportedTypes();
   if (!supported_tensor_buffer_types) {
     LITERT_LOG(LITERT_ERROR, "%s",
-               supported_tensor_buffer_types.Error().Message().data());
+               supported_tensor_buffer_types.Error().Message().c_str());
     return kTfLiteError;
   }
 
@@ -422,9 +424,21 @@ TfLiteStatus DispatchDelegateKernel::CreateAndSetBuffer(
   LiteRtTensorBufferType tensor_buffer_type =
       (*supported_tensor_buffer_types)[0];
 
+#if LITERT_HAS_DMABUF_SUPPORT
+  const auto is_buffer_type_supported =
+      [&](LiteRtTensorBufferType buffer_type) {
+        return absl::c_contains(*supported_tensor_buffer_types, buffer_type);
+      };
+  // Prefer DMA-BUF over other buffer types.
+  if (is_buffer_type_supported(kLiteRtTensorBufferTypeDmaBuf)) {
+    tensor_buffer_type = kLiteRtTensorBufferTypeDmaBuf;
+  }
+#endif  // LITERT_HAS_DMABUF_SUPPORT
+
   auto tensor_buffer_size = tensor_buffer_requirements->BufferSize();
   if (!tensor_buffer_size) {
-    LITERT_LOG(LITERT_ERROR, "%s", tensor_buffer_size.Error().Message().data());
+    LITERT_LOG(LITERT_ERROR, "%s",
+               tensor_buffer_size.Error().Message().c_str());
     return kTfLiteError;
   }
 
@@ -514,7 +528,7 @@ TfLiteStatus DispatchDelegateKernel::RegisterLiteRtTensorBuffers(
       // provided TensorBuffer.
       auto buffer_size = tensor_buffer->Size();
       if (!buffer_size) {
-        LITERT_LOG(LITERT_ERROR, "%s", buffer_size.Error().Message().data());
+        LITERT_LOG(LITERT_ERROR, "%s", buffer_size.Error().Message().c_str());
         return kTfLiteError;
       }
       if (auto status = RegisterLiteRtTensorBuffer(std::move(*tensor_buffer),
@@ -547,7 +561,7 @@ TfLiteStatus DispatchDelegateKernel::RegisterLiteRtTensorBuffers(
       // provided TensorBuffer.
       auto buffer_size = tensor_buffer->Size();
       if (!buffer_size) {
-        LITERT_LOG(LITERT_ERROR, "%s", buffer_size.Error().Message().data());
+        LITERT_LOG(LITERT_ERROR, "%s", buffer_size.Error().Message().c_str());
         return kTfLiteError;
       }
       if (auto status = RegisterLiteRtTensorBuffer(std::move(*tensor_buffer),
@@ -597,7 +611,7 @@ TfLiteStatus DispatchDelegateKernel::Eval(TfLiteOpaqueContext* context,
 
     auto lock_and_addr = TensorBufferScopedLock::Create(tensor_buffer);
     if (!lock_and_addr) {
-      LITERT_LOG(LITERT_ERROR, "%s", lock_and_addr.Error().Message().data());
+      LITERT_LOG(LITERT_ERROR, "%s", lock_and_addr.Error().Message().c_str());
       return kTfLiteError;
     }
 
@@ -627,7 +641,7 @@ TfLiteStatus DispatchDelegateKernel::Eval(TfLiteOpaqueContext* context,
 
     auto lock_and_addr = TensorBufferScopedLock::Create(tensor_buffer);
     if (!lock_and_addr) {
-      LITERT_LOG(LITERT_ERROR, "%s", lock_and_addr.Error().Message().data());
+      LITERT_LOG(LITERT_ERROR, "%s", lock_and_addr.Error().Message().c_str());
       return kTfLiteError;
     }
 
