@@ -18,22 +18,6 @@ limitations under the License.
 
 include "mlir/Pass/PassBase.td"
 
-def MergePointersToSameSlicePass :
-   Pass<"xla-gpu-merge-pointers", "mlir::ModuleOp"> {
-  let summary = "Merges pointers that share slices.";
-
-  let description = [{
-      When a function has multiple pointer arguments with the same slice index,
-      merges them.
-  }];
-
-  let dependentDialects = [
-    "mlir::func::FuncDialect"
-  ];
-
-  let constructor = "CreateMergePointersToSameSlicePass()";
-}
-
 def ConvertIndexTypePass : Pass<"xla-gpu-convert-index-type", "mlir::ModuleOp"> {
   let summary = "Converts index types to module data layout index type.";
 
@@ -180,54 +164,6 @@ def OptimizeLoopsPass :
   ];
 
   let constructor = "CreateOptimizeLoopsPass()";
-}
-
-def UnswitchLoopsPass :
-   Pass<"xla-gpu-unswitch-loops", "mlir::func::FuncOp"> {
-  let summary = "Swaps scf.if and scf.for.";
-
-  let description = [{
-      Extracts `scf.if` ops with conditions that are independent of the loop
-      variable from `scf.for` by doing the following rewrite:
-
-      Before:
-
-      %cond = some_cond() : i1
-      %results = scf.for {
-        %some_val = scf.if %cond  {
-        } else {
-        }
-        scf.yield %some_val
-      }
-
-      After:
-
-      %cond = some_cond() : i1
-      %results = scf.if %cond {
-         %results = scf.for {
-            %some_val = scf.if %true  {
-            } else {
-            }
-         }
-         yield %results
-      } else {
-         %results = scf.for {
-            %some_val = scf.if %false  {
-            } else {
-            }
-         }
-         yield %results
-      }
-
-      This only triggers if there is a single `scf.if` op in the loop body (and
-      nothing else).
-  }];
-
-  let dependentDialects = [
-    "mlir::func::FuncDialect", "mlir::scf::SCFDialect"
-  ];
-
-  let constructor = "CreateUnswitchLoopsPass()";
 }
 
 #endif  // XLA_SERVICE_GPU_FUSIONS_TRANSFORMS_PASSES_TD_
