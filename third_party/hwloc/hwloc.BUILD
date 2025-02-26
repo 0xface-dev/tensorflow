@@ -223,7 +223,7 @@ expand_template(
     name = "move_static_components_h",
     out = "hwloc/static-components.h",
     substitutions = {"&hwloc_linuxio_component": "//&hwloc_linuxio_component"},
-    template = "@local_tsl//third_party/hwloc:static-components.h",
+    template = "@local_xla//third_party/hwloc:static-components.h",
 )
 
 cc_library(
