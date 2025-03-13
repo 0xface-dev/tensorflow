@@ -50,13 +50,13 @@ cc_library(
     srcs = ["command_buffer_cmd.cc"],
     hdrs = ["command_buffer_cmd.h"],
     deps = [
+        ":all_gather_thunk",
         ":all_reduce_thunk",
+        ":all_to_all_thunk",
         ":annotation",
         ":collective_thunk",
         ":custom_call_thunk",
         ":dynamic_slice_thunk",
-        ":nccl_all_gather_thunk",
-        ":nccl_all_to_all_thunk",
         ":nccl_collective_broadcast_thunk",
         ":thunk",
         "//xla:debug_options_flags",
@@ -120,7 +120,9 @@ cc_library(
     srcs = ["command_buffer_cmd_emitter.cc"],
     hdrs = ["command_buffer_cmd_emitter.h"],
     deps = [
+        ":all_gather_thunk",
         ":all_reduce_thunk",
+        ":all_to_all_thunk",
         ":collective_thunk",
         ":command_buffer_cmd",
         ":conditional_thunk",
@@ -131,8 +133,6 @@ cc_library(
         ":gpublas_lt_matmul_thunk",
         ":kernel_thunk",
         ":memset_thunk",
-        ":nccl_all_gather_thunk",
-        ":nccl_all_to_all_thunk",
         ":replica_id_thunk",
         ":sequential_thunk",
         ":thunk",
@@ -694,13 +694,14 @@ cc_library(
 )
 
 cc_library(
-    name = "nccl_all_gather_thunk",
-    srcs = ["nccl_all_gather_thunk.cc"],
-    hdrs = ["nccl_all_gather_thunk.h"],
+    name = "all_gather_thunk",
+    srcs = ["all_gather_thunk.cc"],
+    hdrs = ["all_gather_thunk.h"],
     deps = [
         ":collective_thunk",
         ":thunk",
         "//xla:shape_util",
+        "//xla/backends/gpu/collectives:gpu_clique_key",
         "//xla/backends/gpu/collectives:gpu_collectives",
         "//xla/core/collectives:communicator",
         "//xla/hlo/ir:hlo",
@@ -708,12 +709,12 @@ cc_library(
         "//xla/service/gpu:backend_configs_cc",
         "//xla/service/gpu/transforms/collectives:collective_ops_utils",
         "//xla/stream_executor:stream",
+        "//xla/tsl/platform:errors",
+        "//xla/tsl/platform:logging",
+        "//xla/tsl/platform:statusor",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/strings:str_format",
         "@com_google_absl//absl/types:span",
-        "@local_tsl//tsl/platform:errors",
-        "@local_tsl//tsl/platform:logging",
-        "@local_tsl//tsl/platform:statusor",
     ],
 )
 
@@ -744,9 +745,9 @@ cc_library(
 )
 
 cc_library(
-    name = "nccl_all_to_all_thunk",
-    srcs = ["nccl_all_to_all_thunk.cc"],
-    hdrs = ["nccl_all_to_all_thunk.h"],
+    name = "all_to_all_thunk",
+    srcs = ["all_to_all_thunk.cc"],
+    hdrs = ["all_to_all_thunk.h"],
     deps = [
         ":collective_thunk",
         ":thunk",
