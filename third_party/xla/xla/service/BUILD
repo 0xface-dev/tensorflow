@@ -3043,7 +3043,6 @@ cc_library(
 xla_test(
     name = "dynamic_padder_test",
     srcs = ["dynamic_padder_test.cc"],
-    tags = ["test_xla_cpu_no_thunks"],
     deps = [
         ":dynamic_dimension_inference",
         ":dynamic_padder",
@@ -5205,6 +5204,7 @@ cc_library(
     hdrs = ["global_device_id.h"],
     deps = [
         "//xla/runtime:device_id",
+        "//xla/tsl/distributed_runtime/coordination:coordination_service",
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/types:span",
     ],
